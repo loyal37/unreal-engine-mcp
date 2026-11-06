@@ -75,18 +75,22 @@ output links.""",
 Removes nodes from a Blueprint / Anim Blueprint graph as ONE undo step (not saved). `comments`:
 exact comment texts; each such comment box goes with every node inside it, except engine events,
 the Sequence an event runs directly, and other comments (several generated groups hang on those).
-`nodes`: node ids as blueprint_graph shows them. Without apply=true nothing changes: the result
-says what would go, what stays, and which links to remaining nodes would be cut. With apply the
-Blueprint is compiled afterwards (compile=false to skip). Needs the UEMcpTools editor plugin.""",
+`nodes`: node ids as blueprint_graph shows them. orphans (default true): also take nodes outside
+the boxes whose every link goes to removed nodes (they would be left unconnected; generators
+sometimes place nodes past their comment box); they are listed. Without apply=true nothing
+changes: the result says what would go, what stays, and which links to remaining nodes would be
+cut. With apply the Blueprint is compiled afterwards (compile=false to skip). Needs the UEMcpTools
+editor plugin.""",
               {"path": STR, "graph": STR, "comments": {"type": "array", "items": STR},
-               "nodes": {"type": "array", "items": STR}, "apply": BOOL, "compile": BOOL}, ["path"],
-              read_only=False, destructive=True)
+               "nodes": {"type": "array", "items": STR}, "orphans": BOOL, "apply": BOOL, "compile": BOOL},
+              ["path"], read_only=False, destructive=True)
     def blueprint_remove_nodes(path: str, graph: str = "EventGraph", comments: list | None = None,
-                               nodes: list | None = None, apply: bool = False, compile: bool = True):
+                               nodes: list | None = None, orphans: bool = True, apply: bool = False,
+                               compile: bool = True):
         if not comments and not nodes:
             raise ToolError("give comments and/or nodes")
         exported, g = _read_graph(app, path, graph)
-        plan = t3d.group_removal(g, list(comments or []), list(nodes or []))
+        plan = t3d.group_removal(g, list(comments or []), list(nodes or []), orphans)
         if plan["missing_comments"] or plan["missing_nodes"]:
             found = sorted({n.comment for n in g.nodes.values() if n.cls == t3d.COMMENT_CLASS and n.comment})
             raise ToolError(f"not in {graph}: comments {plan['missing_comments']}, nodes {plan['missing_nodes']}; "
@@ -95,6 +99,8 @@ Blueprint is compiled afterwards (compile=false to skip). Needs the UEMcpTools e
                                     for n in plan["remove"])
         result = {"asset": exported["asset"], "graph": graph, "nodes_in_graph": len(g.nodes),
                   "remove": len(plan["remove"]), "by_name": dict(kinds.most_common(40)), "groups": plan["groups"],
+                  "orphans": [f"{n} ({g.nodes[n].function or g.nodes[n].variable or g.nodes[n].kind})"
+                              for n in plan["orphans"][:100]],
                   "links_cut": plan["links_cut"][:100]}
         if len(plan["links_cut"]) > 100:
             result["links_cut_more"] = len(plan["links_cut"]) - 100

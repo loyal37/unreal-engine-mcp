@@ -95,7 +95,8 @@ class Graph:
 
 
 def read_text(path: str) -> str:
-    raw = open(path, "rb").read()
+    with open(path, "rb") as f:
+        raw = f.read()
     if raw.startswith(b"\xff\xfe") or raw.startswith(b"\xfe\xff"):
         return raw.decode("utf-16")
     if raw.startswith(b"\xef\xbb\xbf"):
@@ -297,9 +298,11 @@ def is_shared_entry(graph: Graph, node: Node) -> bool:
     return False
 
 
-def group_removal(graph: Graph, comments: list[str], names: list[str]) -> dict:
+def group_removal(graph: Graph, comments: list[str], names: list[str], orphans: bool = True) -> dict:
     """What removing these comment groups and named nodes takes: each comment box with the nodes
-    inside it except shared entry nodes, plus the named nodes. Also lists links from removed
+    inside it except shared entry nodes, plus the named nodes. With `orphans`, also every node
+    outside them whose links all go to removed nodes (it would be left with no links at all;
+    generators sometimes place nodes past their own comment box). Also lists links from removed
     nodes to nodes that stay (other than the shared entries), which would be cut."""
     remove: list[str] = []
     groups, missing_comments, missing_nodes = [], [], []
@@ -323,6 +326,33 @@ def group_removal(graph: Graph, comments: list[str], names: list[str]) -> dict:
         elif n not in remove:
             remove.append(n)
     taken_set = set(remove)
+    orphaned: list[str] = []
+    if orphans:
+        # Connected pieces of the remaining graph (shared entries count as staying) whose links
+        # to anything outside the piece all go to removed nodes.
+        def links(name):
+            return [o for p in graph.nodes[name].pins for o, _ in p.links if o in graph.nodes]
+        free = [n for n, node in graph.nodes.items() if n not in taken_set and not is_shared_entry(graph, node)]
+        free_set, seen = set(free), set()
+        for start in free:
+            if start in seen:
+                continue
+            piece, stack = [], [start]
+            seen.add(start)
+            while stack:
+                n = stack.pop()
+                piece.append(n)
+                for o in links(n):
+                    if o in free_set and o not in seen:
+                        seen.add(o)
+                        stack.append(o)
+            members = set(piece)
+            outside = [o for n in piece for o in links(n) if o not in members]
+            if outside and all(o in taken_set for o in outside):
+                ordered = [n for n in graph.nodes if n in members]
+                orphaned.extend(ordered)
+        taken_set.update(orphaned)
+        remove.extend(orphaned)
     cut = []
     for n in remove:
         for p in graph.nodes[n].pins:
@@ -331,7 +361,7 @@ def group_removal(graph: Graph, comments: list[str], names: list[str]) -> dict:
                 if o is None or other in taken_set or is_shared_entry(graph, o):
                     continue
                 cut.append(f"{n}.{p.name} -> {pin_label(graph, other, pid)}")
-    return {"remove": remove, "groups": groups, "missing_comments": missing_comments,
+    return {"remove": remove, "groups": groups, "orphans": orphaned, "missing_comments": missing_comments,
             "missing_nodes": missing_nodes, "links_cut": cut}
 
 

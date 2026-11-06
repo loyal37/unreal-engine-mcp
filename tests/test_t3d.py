@@ -105,10 +105,34 @@ class T3DTests(unittest.TestCase):
         lines += [f'   Nodes({i})="/Script/BlueprintGraph.X\'{n}\'"' for i, n in enumerate(names)] + ["End Object"]
         g = t3d.parse_graph("\n".join(lines) + "\n")
         self.assertEqual(g.nodes["EdGraphNode_Comment_1"].size, [400, 100])
-        plan = t3d.group_removal(g, ["HT Update - cloth"], [])
+        plan = t3d.group_removal(g, ["HT Update - cloth"], [], orphans=False)
         self.assertEqual(plan["remove"], ["EdGraphNode_Comment_0", "K2Node_ExecutionSequence_1", "K2Node_CallFunction_0"])
         self.assertEqual(plan["groups"][0]["kept"], ["K2Node_Event_0 (Event)", "K2Node_ExecutionSequence_0 (ExecutionSequence)"])
         self.assertEqual(plan["links_cut"], ["K2Node_CallFunction_0.ReturnValue -> K2Node_CallFunction_1.A"])
+        # CallFunction_1 lies outside the box but is linked only to the group: taken as an orphan.
+        plan = t3d.group_removal(g, ["HT Update - cloth"], [])
+        self.assertEqual(plan["orphans"], ["K2Node_CallFunction_1"])
+        self.assertEqual(plan["links_cut"], [])
+        self.assertNotIn("K2Node_ExecutionSequence_0", plan["remove"])  # dispatch stays though only the group used it
+        # Two nodes outside the box linked to each other and to the group are one orphaned piece.
+        lines2 = lines[:-1 - len(names)]
+        lines2 += obj("K2Node_VariableGet", "K2Node_VariableGet_0", "NodePosX=6000", "NodePosY=500",
+                      PIN.format(id="V1", name="MID", dir="EGPD_Output", cat="object",
+                                 extra="LinkedTo=(K2Node_CallFunction_1 G1,),"))
+        lines2 = [ln.replace('extra="LinkedTo=(K2Node_CallFunction_0 F1,),"', "") for ln in lines2]
+        g2_text = "\n".join(lines2)
+        g2_text = g2_text.replace(
+            'PinName="A",', 'PinName="A",').replace(
+            PIN.format(id="G0", name="A", dir="EGPD_Input", cat="bool", extra="LinkedTo=(K2Node_CallFunction_0 F1,),"),
+            PIN.format(id="G0", name="A", dir="EGPD_Input", cat="bool", extra="LinkedTo=(K2Node_CallFunction_0 F1,),") + "\n      "
+            + PIN.format(id="G1", name="self", dir="EGPD_Input", cat="object", extra="LinkedTo=(K2Node_VariableGet_0 V1,),"))
+        all_names = names + ["K2Node_VariableGet_0"]
+        g2_text += "\n" + "\n".join(f'   Nodes({i})="/Script/BlueprintGraph.X\'{n}\'"' for i, n in enumerate(all_names)) + "\nEnd Object\n"
+        g2 = t3d.parse_graph(g2_text)
+        self.assertEqual(len(g2.nodes), 8)
+        plan = t3d.group_removal(g2, ["HT Update - cloth"], [])
+        self.assertEqual(plan["orphans"], ["K2Node_CallFunction_1", "K2Node_VariableGet_0"])
+        self.assertEqual(plan["links_cut"], [])
         plan = t3d.group_removal(g, ["HT Update - nope"], ["K2Node_CallFunction_1", "missing"])
         self.assertEqual((plan["missing_comments"], plan["missing_nodes"], plan["remove"]),
                          (["HT Update - nope"], ["missing"], ["K2Node_CallFunction_1"]))
