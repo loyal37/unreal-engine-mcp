@@ -43,6 +43,10 @@ class RemoteExecutionError(Exception):
     """Something went wrong talking to the editor."""
 
 
+class ConnectFailed(RemoteExecutionError):
+    """The editor never connected back (gone, restarted with a new node id, or busy)."""
+
+
 @dataclass
 class Settings:
     enabled: bool | None = None
@@ -226,7 +230,7 @@ class CommandChannel:
         finally:
             listener.close()
         if self.sock is None:
-            raise RemoteExecutionError(
+            raise ConnectFailed(
                 f"the editor did not open a command connection within {connect_timeout:.0f} s "
                 "(busy, showing a modal dialog, or remote execution turned off)")
 

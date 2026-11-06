@@ -53,7 +53,10 @@ Also lists every editor that answers discovery.""")
 Runs Python in the live editor (module `unreal` is imported). Variables persist between calls.
 Returns stdout, stderr, the value of a final bare expression, and the editor log lines written
 during the call (UE_LOG output, warnings, errors). Pass `transaction` to make the whole run one
-Ctrl+Z step (call obj.modify() before changing objects that MaterialEditingLibrary touches).""",
+Ctrl+Z step (call obj.modify() before changing objects that MaterialEditingLibrary touches).
+Objects of classes that are not exposed to Python (for example plugin graph nodes) still answer
+get_editor_property("CppName") with the C++ property name ("MaterialIDs", not "material_ids").
+Long output is cut at 60000 characters.""",
               {"code": STR, "transaction": STR, "timeout": {"type": "number"}}, ["code"], read_only=False)
     def run_python(code: str, transaction: str | None = None, timeout: float | None = None):
         result, lines = app.with_log(lambda: app.call("run_python", {"code": code, "transaction": transaction}, timeout))

@@ -4,6 +4,7 @@ from __future__ import annotations
 import ast
 import contextlib
 import io
+import json
 import os
 import sys
 import traceback
@@ -86,13 +87,32 @@ def run_python(code: str, transaction: str | None = None) -> dict:
                 if last is not None:
                     value = eval(compile(last, "<ue-mcp>", "eval"), ns)
         except Exception:  # noqa: BLE001
-            raise UserError("the code raised an exception", stdout=out.getvalue(), stderr=err.getvalue(),
+            raise UserError("the code raised an exception", stdout=_cap(out.getvalue()), stderr=_cap(err.getvalue()),
                             traceback=traceback.format_exc())
-    result = {"stdout": out.getvalue(), "stderr": err.getvalue()}
+    result = {"stdout": _cap(out.getvalue()), "stderr": _cap(err.getvalue())}
     if value is not None:
-        result["value"] = to_json(value)
-        result["repr"] = repr(value)[:4000]
+        converted = to_json(value)
+        if isinstance(converted, str) and not isinstance(value, str):
+            # No JSON form (an unreal struct, a custom object): show its text and type once.
+            result["value"] = _cap(converted)
+            result["type"] = type(value).__name__
+        else:
+            text = json.dumps(converted, ensure_ascii=False)
+            if len(text) > OUTPUT_LIMIT:
+                result["value_truncated"] = text[:OUTPUT_LIMIT]
+                result["note"] = f"the value is {len(text)} characters of JSON; shown up to {OUTPUT_LIMIT}"
+            else:
+                result["value"] = converted
     return result
+
+
+OUTPUT_LIMIT = 60000
+
+
+def _cap(text: str) -> str:
+    if len(text) <= OUTPUT_LIMIT:
+        return text
+    return text[:OUTPUT_LIMIT] + f"\n... ({len(text) - OUTPUT_LIMIT} more characters cut)"
 
 
 @expose

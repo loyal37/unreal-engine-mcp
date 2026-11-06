@@ -16,8 +16,8 @@ import uuid
 from pathlib import Path
 
 from .machine_lock import LockTimeout, MachineLock
-from .remote_exec import (MODE_EXEC_FILE, Broadcast, CommandChannel, RemoteExecutionError, RemoteNode,
-                          Settings, new_node_id, normalize_dir)
+from .remote_exec import (MODE_EXEC_FILE, Broadcast, CommandChannel, ConnectFailed, RemoteExecutionError,
+                          RemoteNode, Settings, new_node_id, normalize_dir)
 
 HELPER_PACKAGE = "ue_mcp_editor"
 EDITOR_SIDE_DIR = Path(__file__).resolve().parent / "editor_side"
@@ -68,6 +68,8 @@ class EditorLink:
         self.lock_timeout = lock_timeout
         self._seq = 0
         self.last_node: RemoteNode | None = None
+        self._last_ok = 0.0
+        self.node_cache_seconds = 120.0
 
     # ------------------------------------------------------------------ discovery
     def discover(self, timeout: float | None = None) -> list[RemoteNode]:
@@ -112,12 +114,24 @@ class EditorLink:
         raw: dict = {}
         try:
             with Broadcast(self.settings, self.node_id) as bc:
-                node = self._find_target(bc)
-                lock = MachineLock("ue-mcp-" + node.node_id)
+                # Skip discovery while the last editor answered recently; if it went away (a
+                # restart gives it a new node id) the short connect fails and we look again.
+                cached = self.last_node is not None and time.monotonic() - self._last_ok < self.node_cache_seconds
+                node = self.last_node if cached else self._find_target(bc)
                 try:
-                    with lock.hold(self.lock_timeout):
-                        with CommandChannel(bc, node.node_id) as channel:
-                            raw = channel.run(command, MODE_EXEC_FILE, unattended=True, timeout=timeout)
+                    try:
+                        raw = self._run(bc, node, command, timeout, 3.0 if cached else 10.0)
+                    except ConnectFailed:
+                        if not cached:
+                            raise
+                        try:
+                            node = self._find_target(bc)
+                        except EditorUnavailable as e:
+                            raise EditorCallError(
+                                "the editor that answered a moment ago does not answer now: it is busy, showing "
+                                f"a modal dialog, or was closed ({e})")
+                        raw = self._run(bc, node, command, timeout, 10.0)
+                    self._last_ok = time.monotonic()
                 except LockTimeout:
                     raise EditorCallError(
                         f"another session kept the editor busy for over {self.lock_timeout:.0f} s; try again")
@@ -142,6 +156,12 @@ class EditorLink:
         if not reply.get("ok"):
             raise EditorCallError(reply.get("error") or "unknown editor-side error", reply)
         return reply
+
+    def _run(self, bc: Broadcast, node: RemoteNode, command: str, timeout: float, connect_timeout: float) -> dict:
+        lock = MachineLock("ue-mcp-" + node.node_id)
+        with lock.hold(self.lock_timeout):
+            with CommandChannel(bc, node.node_id, connect_timeout=connect_timeout) as channel:
+                return channel.run(command, MODE_EXEC_FILE, unattended=True, timeout=timeout)
 
 
 def _read_json(path: Path):

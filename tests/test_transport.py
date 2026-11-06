@@ -69,6 +69,16 @@ class TransportTests(unittest.TestCase):
                     with self.assertRaises(RemoteExecutionError):
                         ch.run("x" * 9000)
 
+    def test_cached_editor_restarted(self):
+        """After the editor restarts (new node id), the cached node fails fast and discovery finds the new one."""
+        link = self.link()
+        with FakeEditor(str(self.project) + "/", reply=lambda r: {"ok": True, "result": "first"}):
+            self.assertEqual(link.call("x")["result"], "first")
+        with FakeEditor(str(self.project) + "/", reply=lambda r: {"ok": True, "result": "second"}):
+            t0 = time.monotonic()
+            self.assertEqual(link.call("x")["result"], "second")
+            self.assertLess(time.monotonic() - t0, 10)
+
     def test_two_sessions_queue(self):
         """Two links calling at once both succeed (the machine lock serialises them)."""
         results = []
