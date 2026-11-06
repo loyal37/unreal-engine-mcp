@@ -33,7 +33,7 @@ def ensure_current(helper_hash: str):
 
 def _load_modules():
     # Importing registers every exposed function in core.FUNCS.
-    from . import core, status, assets, materials, meshes, textures, plugins  # noqa: F401
+    from . import core, status, assets, materials, meshes, textures, plugins, graphs  # noqa: F401
 
 
 def handle(request_path: str, response_path: str) -> None:

@@ -1,0 +1,70 @@
+"""Exports an asset's node graphs as T3D text (what copy/paste uses) for the server to read.
+
+T3D carries every node with its pins, default values and links, also for node classes that are
+not exposed to Python. The export also contains deleted nodes that the undo history keeps alive;
+the server keeps only the nodes listed in the graph's own Nodes array.
+"""
+from __future__ import annotations
+
+import os
+import re
+
+import unreal
+
+from .core import UserError, expose, load
+
+COMPILER_GRAPH = re.compile(r"^ExecuteUbergraph_|__AnimFunc$")
+
+
+def _graphs_of(asset) -> list:
+    graphs = [g for g in unreal.ObjectIterator(unreal.EdGraph) if g.get_outer() == asset]
+    if isinstance(asset, unreal.Blueprint):
+        real = []
+        for g in graphs:
+            name = g.get_name()
+            if COMPILER_GRAPH.search(name):
+                continue
+            try:
+                found = unreal.BlueprintEditorLibrary.find_graph(asset, name)
+            except Exception:  # noqa: BLE001
+                found = None
+            if found is not None and found == g:
+                real.append(g)
+        return real
+    return graphs
+
+
+def _safe(name: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", name)
+
+
+@expose
+def export_graphs(path: str, out_dir: str, graphs: list | None = None) -> dict:
+    asset = load(path)
+    available = _graphs_of(asset)
+    if not available:
+        raise UserError(f"{asset.get_path_name()} has no node graphs")
+    by_name = {g.get_name(): g for g in available}
+    if graphs is not None and len(graphs) == 0:  # names only
+        return {"asset": asset.get_path_name(), "class": asset.get_class().get_name(), "graphs": sorted(by_name),
+                "files": []}
+    wanted = list(by_name) if graphs is None else list(graphs)
+    missing = [n for n in wanted if n not in by_name]
+    if missing:
+        raise UserError(f"no graph {missing} in {asset.get_name()}; graphs: {sorted(by_name)}")
+    os.makedirs(out_dir, exist_ok=True)
+    files = []
+    for name in wanted:
+        target = os.path.join(out_dir, f"{_safe(asset.get_name())}__{_safe(name)}.t3d")
+        task = unreal.AssetExportTask()
+        task.set_editor_property("object", by_name[name])
+        task.set_editor_property("filename", target)
+        task.set_editor_property("exporter", unreal.ObjectExporterT3D())
+        task.set_editor_property("automated", True)
+        task.set_editor_property("prompt", False)
+        task.set_editor_property("replace_identical", True)
+        if not unreal.Exporter.run_asset_export_task(task):
+            raise UserError(f"exporting graph {name} failed")
+        files.append({"graph": name, "file": target, "bytes": os.path.getsize(target)})
+    return {"asset": asset.get_path_name(), "class": asset.get_class().get_name(), "graphs": sorted(by_name),
+            "files": files}

@@ -1,0 +1,272 @@
+"""Reads T3D exports of node graphs (Blueprint, Anim Blueprint, plugin graphs).
+
+Only the nodes listed in the graph's own `Nodes(n)=` lines are kept: an export also contains
+deleted nodes that the editor's undo history still holds, often several stacked copies.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+_DECL = re.compile(r'^(\s*)Begin Object Class=(\S+) Name="([^"]+)"')
+_DEF = re.compile(r'^(\s*)Begin Object Name="([^"]+)"')
+_NODE_ENTRY = re.compile(r"^\s*Nodes\(\d+\)=\"?[^']*'([^']+)'")
+
+
+@dataclass
+class Pin:
+    name: str
+    id: str
+    direction: str  # "in" / "out"
+    category: str
+    default: str | None = None
+    default_object: str | None = None
+    links: list[tuple[str, str]] = field(default_factory=list)  # (node name, pin id)
+
+
+@dataclass
+class Node:
+    name: str
+    cls: str
+    props: dict[str, str] = field(default_factory=dict)
+    pins: list[Pin] = field(default_factory=list)
+
+    @property
+    def kind(self) -> str:
+        return self.cls.replace("K2Node_", "").replace("AnimGraphNode_", "Anim:")
+
+    def ref(self, key: str) -> str | None:
+        raw = self.props.get(key)
+        if not raw:
+            return None
+        m = re.search(r'MemberName="([^"]+)"', raw)
+        return m.group(1) if m else None
+
+    @property
+    def function(self) -> str | None:
+        return self.ref("FunctionReference")
+
+    @property
+    def function_owner(self) -> str | None:
+        raw = self.props.get("FunctionReference") or ""
+        m = re.search(r"MemberParent=[^']*'([^']+)'", raw)
+        return m.group(1).rsplit(".", 1)[-1] if m else None
+
+    @property
+    def variable(self) -> str | None:
+        return self.ref("VariableReference")
+
+    @property
+    def event(self) -> str | None:
+        return _unquote(self.props.get("CustomFunctionName")) or self.ref("EventReference")
+
+    @property
+    def comment(self) -> str | None:
+        return _unquote(self.props.get("NodeComment"))
+
+    @property
+    def pos(self) -> list[int]:
+        return [int(self.props.get("NodePosX", 0) or 0), int(self.props.get("NodePosY", 0) or 0)]
+
+    def pin(self, name: str) -> Pin | None:
+        return next((p for p in self.pins if p.name == name), None)
+
+
+@dataclass
+class Graph:
+    name: str
+    nodes: dict[str, Node]
+    other_objects: int  # declared in the export but not in the graph (deleted, kept by undo)
+
+
+def read_text(path: str) -> str:
+    raw = open(path, "rb").read()
+    if raw.startswith(b"\xff\xfe") or raw.startswith(b"\xfe\xff"):
+        return raw.decode("utf-16")
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return raw[3:].decode("utf-8", errors="replace")
+    if len(raw) > 1 and raw[1:2] == b"\x00":
+        return raw.decode("utf-16-le", errors="replace")
+    return raw.decode("utf-8", errors="replace")
+
+
+def _unquote(v: str | None) -> str | None:
+    if v is None:
+        return None
+    v = v.strip()
+    if len(v) >= 2 and v[0] == '"' and v[-1] == '"':
+        return v[1:-1]
+    return v
+
+
+def _field(s: str, key: str) -> str | None:
+    m = re.search(r"(?:^|,)" + re.escape(key) + r'=("(?:[^"\\]|\\.)*"|[^,)]*)', s)
+    return _unquote(m.group(1)) if m else None
+
+
+def parse_pin(line: str) -> Pin | None:
+    m = re.search(r"CustomProperties Pin \((.*)\)\s*$", line)
+    if not m:
+        return None
+    s = m.group(1)
+    name = _field(s, "PinName") or ""
+    links = []
+    lm = re.search(r"LinkedTo=\(([^)]*)\)", s)
+    if lm:
+        for tok in lm.group(1).split(","):
+            parts = tok.strip().split(" ")
+            if len(parts) == 2:
+                links.append((parts[0], parts[1]))
+    default_object = _field(s, "DefaultObject")
+    if default_object in ("None", ""):
+        default_object = None
+    return Pin(name=name, id=_field(s, "PinId") or "", direction="out" if _field(s, "Direction") == "EGPD_Output" else "in",
+               category=_field(s, "PinType.PinCategory") or "", default=_field(s, "DefaultValue"),
+               default_object=default_object, links=links)
+
+
+def parse_graph(text: str) -> Graph:
+    lines = text.splitlines()
+    classes: dict[str, str] = {}
+    live: list[str] = []
+    graph_name = ""
+    depth = 0
+    for ln in lines:  # pass 1: declarations, graph-level Nodes list
+        m = _DECL.match(ln)
+        if m:
+            depth += 1
+            if depth == 1:
+                graph_name = m.group(3)
+            elif depth == 2:
+                classes[m.group(3)] = m.group(2).rsplit(".", 1)[-1]
+            continue
+        if _DEF.match(ln):
+            depth += 1
+            continue
+        if ln.strip().startswith("End Object"):
+            depth -= 1
+            continue
+        if depth == 1:
+            nm = _NODE_ENTRY.match(ln)
+            if nm:
+                live.append(nm.group(1))
+    wanted = set(live)
+    nodes: dict[str, Node] = {}
+    current: Node | None = None
+    depth = 0
+    for ln in lines:  # pass 2: bodies of the live nodes (depth 2 definitions)
+        if _DECL.match(ln) or _DEF.match(ln):
+            depth += 1
+            m = _DEF.match(ln)
+            if m and depth == 2 and m.group(2) in wanted:
+                current = Node(name=m.group(2), cls=classes.get(m.group(2), "?"))
+            continue
+        if ln.strip().startswith("End Object"):
+            if depth == 2 and current is not None:
+                nodes[current.name] = current
+                current = None
+            depth -= 1
+            continue
+        if current is None or depth != 2:
+            continue
+        s = ln.strip()
+        if s.startswith("CustomProperties Pin "):
+            pin = parse_pin(s)
+            if pin:
+                current.pins.append(pin)
+        elif "=" in s:
+            key, _, value = s.partition("=")
+            current.props.setdefault(key, value)
+    ordered = {n: nodes[n] for n in live if n in nodes}
+    return Graph(name=graph_name, nodes=ordered, other_objects=max(0, len(classes) - len(ordered)))
+
+
+# ---------------------------------------------------------------------------- queries
+def exec_next(graph: Graph, node: Node) -> list[str]:
+    out = []
+    for p in node.pins:
+        if p.direction == "out" and p.category == "exec":
+            out.extend(target for target, _ in p.links if target in graph.nodes)
+    return out
+
+
+def reachable(graph: Graph, start: str) -> list[str]:
+    """Nodes executed from `start`, depth first in pin order (the order Blueprint runs them)."""
+    order, seen, stack = [], set(), [start]
+    while stack:
+        n = stack.pop()
+        if n in seen or n not in graph.nodes:
+            continue
+        seen.add(n)
+        order.append(n)
+        stack.extend(reversed(exec_next(graph, graph.nodes[n])))
+    return order
+
+
+def find_event(graph: Graph, name: str) -> list[str]:
+    return [n for n, node in graph.nodes.items() if (node.event or "").lower() == name.lower()]
+
+
+def pin_label(graph: Graph, node_name: str, pin_id: str) -> str:
+    node = graph.nodes.get(node_name)
+    if node is None:
+        return node_name
+    pin = next((p for p in node.pins if p.id == pin_id), None)
+    return f"{node_name}.{pin.name}" if pin else node_name
+
+
+def summarize(graph: Graph, node: Node, details: bool = False) -> dict:
+    d: dict = {"id": node.name, "kind": node.kind}
+    for key, value in (("function", node.function), ("of", node.function_owner), ("variable", node.variable),
+                       ("event", node.event), ("comment", node.comment)):
+        if value:
+            d[key] = value
+    if details:
+        d["pos"] = node.pos
+    inputs = {}
+    for p in node.pins:
+        if p.direction != "in" or p.category == "exec" or p.name == "self" and not p.links:
+            continue
+        if p.links:
+            inputs[p.name] = "<- " + ", ".join(pin_label(graph, n, i) for n, i in p.links)
+        elif p.default_object:
+            inputs[p.name] = p.default_object.rsplit(".", 1)[-1].strip("'\"")
+        elif p.default not in (None, "") and (details or p.default not in ("0", "0.0", "false", "False", "None")):
+            inputs[p.name] = p.default
+    if inputs:
+        d["inputs"] = inputs
+    nxt = exec_next(graph, node)
+    if nxt:
+        d["then"] = nxt
+    if details:
+        outs = {p.name: [pin_label(graph, n, i) for n, i in p.links] for p in node.pins
+                if p.direction == "out" and p.category != "exec" and p.links}
+        if outs:
+            d["outputs"] = outs
+        props = {k: v for k, v in node.props.items() if k not in _STANDARD_PROPS}
+        if props:
+            d["props"] = {k: (v if len(v) <= 400 else v[:400] + "...") for k, v in props.items()}
+    return d
+
+
+_STANDARD_PROPS = {"NodePosX", "NodePosY", "NodeGuid", "NodeWidth", "NodeHeight", "FunctionReference", "VariableReference",
+                   "EventReference", "CustomFunctionName", "NodeComment", "bCommentBubbleVisible", "ErrorType",
+                   "ErrorMsg", "bOverrideFunction", "bIsPureFunc", "bIsConstFunc"}
+
+
+def matches(node: Node, function=None, variable=None, event=None, kind=None, pin_value=None, text=None) -> bool:
+    def has(value, wanted):
+        return wanted is None or (value is not None and wanted.lower() in value.lower())
+    if not (has(node.function, function) and has(node.variable, variable) and has(node.event, event)
+            and has(node.kind, kind)):
+        return False
+    if pin_value is not None:
+        pv = pin_value.lower()
+        if not any((p.default or "").lower() == pv or pv in (p.default_object or "").lower() for p in node.pins):
+            return False
+    if text is not None:
+        t = text.lower()
+        if t not in node.name.lower() and not any(t in str(v).lower() for v in node.props.values()) and \
+                not any(t in (p.default or "").lower() or t in (p.default_object or "").lower() for p in node.pins):
+            return False
+    return True

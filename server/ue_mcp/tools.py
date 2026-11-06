@@ -258,7 +258,8 @@ suffixes (_d, _id, _m/_lm, _n). `fix` applies the expected settings (undoable; n
     def texture_check(**kw):
         return app.call("texture_check", kw, timeout=600)
 
-    from . import tools_plugins
+    from . import tools_graph, tools_plugins
 
+    tools_graph.register(srv, app)
     tools_plugins.register(srv, app)
     return srv
