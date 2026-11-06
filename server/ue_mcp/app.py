@@ -15,8 +15,11 @@ def _trim(text: str, limit: int = 6000) -> str:
 
 
 class App:
-    def __init__(self, project_dir: str | Path, timeout: float = 60.0):
+    def __init__(self, project_dir: str | Path, timeout: float = 60.0, game_win64: str | None = None):
+        from .game import DEFAULT_WIN64
+
         self.project_dir = Path(project_dir)
+        self.game_win64 = game_win64 or DEFAULT_WIN64
         self.link = EditorLink(self.project_dir, default_timeout=timeout)
         self._log_for_node: dict[str, Path] = {}
         self._editor_pid: dict[str, int] = {}

@@ -6,3 +6,5 @@
 - `PreviewSkeletalMesh` is read from asset registry tags (Python cannot read the property).
 - `material_instance_build` clears the parent material's graph (plugin behaviour); the tool says so.
 - `cooked_export` does not cook; it copies what the last cook produced and flags cooked files older than the saved asset.
+- `game_*` tools: not yet run against the live game. Parameter names the editor does not list stay as `name#0x...`. Actors are found by `objects <text>_C`; a character whose actor class name does not contain the text is not found.
+- `blueprint_graph` on a large graph exports tens of MB (elyms EventGraph: 72 MB UTF-16, about 2 s end to end).

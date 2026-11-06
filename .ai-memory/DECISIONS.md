@@ -26,6 +26,12 @@
 - A material open in the Material Editor is edited there on a copy; graph edits refuse such materials unless the caller passes `allow_open_editor`.
 - Before a package is saved, its files are copied to `Saved/Backups/ue-mcp-<date>/` (the first copy of the day is kept). Plugin generators with `save: true` back up the Blueprints they write first.
 
+## 2026-11-06 - Graphs through T3D, the game through HT Reload
+
+- Python cannot list K2/plugin graph nodes, pins or links; the T3D exporter can, for every node class. The export includes deleted nodes the undo history keeps (10048 of them next to 1063 live nodes in elyms_animbp), so only `Nodes(n)=` entries count.
+- The game is inspected only through HT Reload's read-only queries (no new injection, no writes). Offsets are never hard-coded: `props` gives them each call. Parameter names need candidates (FName ids cannot be looked up by id), taken from the editor's material parameter lists plus common names.
+- Out of scope for MCP work (user, 2026-11-06): toggle plugin matters such as slot naming rules or a toggle graph reader without the plugin.
+
 ## 2026-11-06 - Where each mod feature lives
 
 - Plugin features that are C++ (toggle trees, classic generators, material instance builder, panel) are reached through script libraries added to the plugins themselves (1.6.4 / 0.1.26), JSON in and out, with no logic of their own. The generator classes are not exported, so a separate plugin could not link to them.

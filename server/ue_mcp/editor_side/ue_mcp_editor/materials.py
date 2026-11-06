@@ -560,6 +560,28 @@ def material_parameters(path: str, only_hidden: bool = False) -> dict:
     }
 
 
+@expose
+def material_parameter_names(paths: list) -> dict:
+    """Parameter names of several materials at once (unknown paths are skipped)."""
+    out = {}
+    for p in paths:
+        p = (p or "").split("'")[-1]
+        if not p.startswith("/") or not unreal.EditorAssetLibrary.does_asset_exist(p.split(".")[0]):
+            continue  # game-only or transient objects: nothing to load (and no warning in the log)
+        asset = unreal.load_asset(p)
+        if not isinstance(asset, unreal.MaterialInterface):
+            continue
+        names = set()
+        for getter in ("get_scalar_parameter_names", "get_vector_parameter_names", "get_texture_parameter_names",
+                       "get_static_switch_parameter_names"):
+            try:
+                names.update(str(n) for n in getattr(MEL, getter)(asset))
+            except Exception:  # noqa: BLE001
+                pass
+        out[asset.get_path_name()] = sorted(names)
+    return out
+
+
 # ---------------------------------------------------------------------------- graph dump
 @expose
 def material_graph(path: str, include_functions: bool = False) -> dict:

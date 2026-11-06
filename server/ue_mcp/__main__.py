@@ -12,6 +12,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--project", default=os.environ.get("UE_MCP_PROJECT"),
                         help="project folder whose editor to talk to (or set UE_MCP_PROJECT)")
     parser.add_argument("--timeout", type=float, default=60.0, help="default seconds per editor call")
+    parser.add_argument("--game-win64", default=os.environ.get("UE_MCP_GAME_WIN64"),
+                        help="the game's Binaries\\Win64 folder where HT Reload runs (for the game_* tools)")
     args = parser.parse_args(argv)
     if not args.project:
         parser.error("--project is required")
@@ -24,7 +26,7 @@ def main(argv: list[str] | None = None) -> int:
     from .app import App
     from .tools import build
 
-    build(App(project, timeout=args.timeout)).serve()
+    build(App(project, timeout=args.timeout, game_win64=args.game_win64)).serve()
     return 0
 
 

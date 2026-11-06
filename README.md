@@ -67,6 +67,23 @@ one tool from the command line.
 | Toggle trees | `toggle_graph_describe`, `toggle_graph_check`, `toggle_graph_edit`, `toggle_graph_create`, `toggle_graph_refresh_slots`, `toggle_graph_generate` |
 | Generators | `toggle_generate` (classic modes), `material_instance_build`, `panel_scan`, `panel_generate`, `script_libraries` |
 | Packaging | `cooked_export` (the Cooked Asset Exporter without the editor; dry run by default) |
+| Node graphs | `blueprint_graph` (any Blueprint / Anim Blueprint / plugin graph: nodes, pin values, links, exec order from an event, counts by pin value) |
+| Running game | `game_mesh_materials` (each slot's material, parent and parameter values on a character in the game), `game_query` (HT Reload's read-only queries) |
+
+### Node graphs
+
+`blueprint_graph` reads a graph from its T3D export (the format copy/paste uses), so every node class
+works, including ones not exposed to Python. An export also carries deleted nodes that the undo history
+keeps alive (often several stacked copies of regenerated regions); only the nodes in the graph's own
+`Nodes` list are used. Example: `function=SetMaterial, group_by_pin=ElementIndex,
+reachable_from=HTN_Apply_<tree>` counts the material slots a toggle tree sets.
+
+### The running game
+
+The `game_*` tools use [HT Reload](https://github.com/loyal37/HT-Reload)'s command file in the game's
+`Binaries\Win64` folder (default `F:\Neverness To Everness\Client\WindowsNoEditor\HT\Binaries\Win64`,
+change it with `--game-win64` or `UE_MCP_GAME_WIN64`). Only its read-only queries are sent; offsets come
+from the game's own reflection each time. Parameter and slot names are looked up in the connected editor.
 
 ### Instance-editor visibility
 
@@ -108,6 +125,8 @@ Claude Code ──stdio──> server/ue_mcp (outside the editor)
   mutex around each call: several Claude sessions queue instead of cutting each other off.
 - The editor-side package is reloaded automatically when its source changes, so tool updates do not
   need an editor restart.
+- A call goes straight to the editor that answered within the last two minutes (about 0.65 s per call
+  with the editor in the background); discovery runs again only when that editor does not connect.
 - The log is read straight from the editor's log file, and screenshots are taken with `PrintWindow`,
   so both work while the editor is busy.
 
