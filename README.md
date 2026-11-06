@@ -7,7 +7,9 @@ instance builder) — without closing the editor, launching headless commandlets
 `.uasset` bytes.
 
 It talks to the editor through the Python plugin's built-in **remote execution**, so the core needs
-no editor plugin of its own. Standard-library Python only; nothing to `pip install`.
+no editor plugin of its own. Standard-library Python only; nothing to `pip install`. A small
+editor plugin in this repo (`editor_plugin/UEMcpTools`) adds what the engine's Python API cannot
+do at all, such as removing Blueprint graph nodes.
 
 ## Requirements
 
@@ -27,6 +29,8 @@ no editor plugin of its own. Standard-library Python only; nothing to `pip insta
 - For the plugin tools: HT Blueprint Toggle Tool **1.6.4** and NTE Panel System **0.1.26** or later
   (they add `unreal.HTModScriptLibrary` and `unreal.NTEPanelScriptLibrary`). Everything else works
   without them; with them, instance-editor visibility comes from the engine itself.
+- For `blueprint_remove_nodes`: the **UEMcpTools** editor plugin from this repo in the project's
+  `Plugins` folder (see [Editor plugin](#editor-plugin-uemcptools)).
 
 ## Setup
 
@@ -67,7 +71,7 @@ one tool from the command line.
 | Toggle trees | `toggle_graph_describe`, `toggle_graph_check`, `toggle_graph_edit`, `toggle_graph_create`, `toggle_graph_refresh_slots`, `toggle_graph_generate` |
 | Generators | `toggle_generate` (classic modes), `material_instance_build`, `panel_scan`, `panel_generate`, `script_libraries` |
 | Packaging | `cooked_export` (the Cooked Asset Exporter without the editor; dry run by default) |
-| Node graphs | `blueprint_graph` (any Blueprint / Anim Blueprint / plugin graph: nodes, pin values, links, exec order from an event, counts by pin value) |
+| Node graphs | `blueprint_graph` (any Blueprint / Anim Blueprint / plugin graph: nodes, pin values, links, exec order from an event, counts by pin value), `blueprint_remove_nodes` (comment groups or named nodes; dry run by default) |
 | Running game | `game_mesh_materials` (each slot's material, parent and parameter values on a character in the game), `game_query` (HT Reload's read-only queries) |
 
 ### Node graphs
@@ -77,6 +81,14 @@ works, including ones not exposed to Python. An export also carries deleted node
 keeps alive (often several stacked copies of regenerated regions); only the nodes in the graph's own
 `Nodes` list are used. Example: `function=SetMaterial, group_by_pin=ElementIndex,
 reachable_from=HTN_Apply_<tree>` counts the material slots a toggle tree sets.
+
+`blueprint_remove_nodes` removes whole generated groups by their comment text (for example
+`"HT Update - cloth"`), or nodes by the ids `blueprint_graph` shows. A group is the comment box and
+every node whose saved position lies inside it (comment membership itself is not saved; the HT
+generators find their groups the same way), except engine events, the Sequence an event runs
+directly, and other comments, which several groups share. Without `apply: true` it only reports
+what would go and which links to remaining nodes would be cut. The removal is one undo step,
+all or nothing, and the Blueprint is compiled but not saved.
 
 ### The running game
 
@@ -130,6 +142,22 @@ Claude Code ──stdio──> server/ue_mcp (outside the editor)
 - The log is read straight from the editor's log file, and screenshots are taken with `PrintWindow`,
   so both work while the editor is busy.
 
+## Editor plugin (UEMcpTools)
+
+`editor_plugin/UEMcpTools` is an editor-only C++ plugin with `unreal.UEMcpBlueprintLibrary`, for the
+few things Python has no API for (now: `RemoveGraphNodes`). The Python side of every tool stays in
+the server, so the plugin changes rarely. Build it in a short path and install it as a binary
+plugin (close the editor for the install; the editor locks the DLL):
+
+```bash
+python scripts/editor_plugin.py build                                # plugin-scoped Build.bat, -NoEngineChanges, host in D:\_mcpb
+python scripts/editor_plugin.py install --project D:\ueproject\HT    # Plugins/UEMcpTools; backs up an earlier install
+python scripts/editor_plugin.py clean                                # removes the build host
+```
+
+The project needs no settings change: project plugins load by default. `editor_status` shows whether
+the library is loaded.
+
 ## Development
 
 ```bash
@@ -141,7 +169,7 @@ Tools that change assets are checked against a throwaway scratch editor, never a
 ```bash
 python scripts/scratch_editor.py create --dir <scratch> [--plugins <folder with built HT plugins>]
 python scripts/scratch_editor.py start  --dir <scratch>
-python tests/live_scratch.py --project <scratch> [--plugins]
+python tests/live_scratch.py --project <scratch> [--plugins | --remove-nodes]
 python scripts/scratch_editor.py stop   --dir <scratch>
 ```
 

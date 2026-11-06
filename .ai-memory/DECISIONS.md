@@ -32,6 +32,12 @@
 - The game is inspected only through HT Reload's read-only queries (no new injection, no writes). Offsets are never hard-coded: `props` gives them each call. Parameter names need candidates (FName ids cannot be looked up by id), taken from the editor's material parameter lists plus common names.
 - Out of scope for MCP work (user, 2026-11-06): toggle plugin matters such as slot naming rules or a toggle graph reader without the plugin.
 
+## 2026-11-06 - An editor plugin of the MCP's own for what Python cannot do
+
+- Needed to move the user's 13 classic-toggle characters to toggle graphs: the old `HT Update - X` / `HT Init - X` groups must be deleted, and neither the engine's Python API (`BlueprintEditorLibrary` has no node removal; `EdGraph.Nodes` is not script-visible) nor the HT script libraries can delete K2 nodes (checked: the classic generator never removes groups; the tree generator and panel only remove their own prefixes).
+- I first proposed an "import classic toggles" feature in the HT plugin; the user asked to do it with the MCP and then asked to add the missing capability to the MCP. So: `editor_plugin/UEMcpTools` in this repo, one generic function (remove graph nodes by name), and the group logic (comment box membership, shared entries, links cut, dry run) in Python on the server side, where it can change without a rebuild.
+- Installed as a binary-only project plugin (descriptor `Installed: true`, `EngineVersion 5.6.0`, no Source) so the editor never offers to rebuild it; the HT `.uproject` stays unchanged.
+
 ## 2026-11-06 - Where each mod feature lives
 
 - Plugin features that are C++ (toggle trees, classic generators, material instance builder, panel) are reached through script libraries added to the plugins themselves (1.6.4 / 0.1.26), JSON in and out, with no logic of their own. The generator classes are not exported, so a separate plugin could not link to them.

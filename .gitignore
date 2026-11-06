@@ -3,3 +3,5 @@ __pycache__/
 /.venv/
 /out/
 /scratch/
+/editor_plugin/*/Binaries/
+/editor_plugin/*/Intermediate/

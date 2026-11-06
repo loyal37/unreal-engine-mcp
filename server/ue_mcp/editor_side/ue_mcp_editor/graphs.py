@@ -6,12 +6,15 @@ the server keeps only the nodes listed in the graph's own Nodes array.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 
 import unreal
 
-from .core import UserError, expose, load
+from .core import UserError, expose, load, transaction
+
+MCP_LIBRARY = "UEMcpBlueprintLibrary"
 
 COMPILER_GRAPH = re.compile(r"^ExecuteUbergraph_|__AnimFunc$")
 
@@ -68,3 +71,31 @@ def export_graphs(path: str, out_dir: str, graphs: list | None = None) -> dict:
         files.append({"graph": name, "file": target, "bytes": os.path.getsize(target)})
     return {"asset": asset.get_path_name(), "class": asset.get_class().get_name(), "graphs": sorted(by_name),
             "files": files}
+
+
+@expose
+def remove_graph_nodes(path: str, graph: str, names: list, compile: bool = True) -> dict:
+    """Removes nodes by name through the UEMcpTools editor plugin (Python cannot delete graph
+    nodes). One undo step; all or nothing; not saved."""
+    asset = load(path)
+    if not isinstance(asset, unreal.Blueprint):
+        raise UserError(f"{asset.get_path_name()} is a {asset.get_class().get_name()}, not a Blueprint")
+    lib = getattr(unreal, MCP_LIBRARY, None)
+    if lib is None:
+        raise UserError(f"unreal.{MCP_LIBRARY} is not loaded: install the UEMcpTools editor plugin "
+                        "(editor_plugin/UEMcpTools in the MCP repo; scripts/editor_plugin.py) and restart the editor")
+    with transaction(f"MCP: remove {len(names)} nodes from {asset.get_name()}"):
+        raw = lib.remove_graph_nodes(asset, graph, [str(n) for n in names])
+    result = json.loads(str(raw))
+    if not result.get("success"):
+        detail = []
+        if result.get("missing"):
+            detail.append(f"not in the graph: {result['missing'][:20]}")
+        if result.get("refused"):
+            detail.append(f"cannot be deleted: {result['refused'][:20]}")
+        raise UserError("; ".join((result.get("errors") or []) + detail), result=result)
+    result["compiled"] = False
+    if compile and result.get("removed"):
+        unreal.BlueprintEditorLibrary.compile_blueprint(asset)
+        result["compiled"] = True
+    return result

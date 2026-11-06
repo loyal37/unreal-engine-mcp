@@ -293,18 +293,101 @@ def run_plugins(c: Checker):
             r.get("changes") and r["changes"][0]["to"].endswith(slot_name), r)
 
 
+REMOVE_SETUP = r'''
+import unreal
+eal = unreal.EditorAssetLibrary
+tools = unreal.AssetToolsHelpers.get_asset_tools()
+mesh = eal.duplicate_asset("/Engine/EngineMeshes/SkeletalCube", "{root}/SK_Cube")
+f = unreal.AnimBlueprintFactory()
+f.set_editor_property("target_skeleton", mesh.get_editor_property("skeleton"))
+f.set_editor_property("preview_skeletal_mesh", mesh)
+f.set_editor_property("parent_class", unreal.AnimInstance)
+abp = tools.create_asset("ABP_Remove", "{root}", unreal.AnimBlueprint, f)
+bf = unreal.BlueprintFactory()
+bf.set_editor_property("parent_class", unreal.SaveGame)
+sg = tools.create_asset("SG_Remove", "{root}", unreal.Blueprint, bf)
+eal.save_directory("{root}", only_if_is_dirty=False)
+[abp.get_path_name(), sg.get_path_name()]
+'''.replace("{root}", ROOT)
+
+
+def comment_texts(c: Checker, abp: str) -> tuple[list, int]:
+    r = c.call("blueprint_graph", path=abp, graph="EventGraph", kind="Comment")
+    return sorted(n.get("comment", "") for n in r.get("nodes", [])), r.get("nodes_in_graph", -1)
+
+
+def run_remove_nodes(c: Checker):
+    """blueprint_remove_nodes on classic toggle groups (needs the UEMcpTools and HT plugins)."""
+    libs = c.call("script_libraries")
+    if not (libs.get("UEMcpBlueprintLibrary") and libs.get("HTModScriptLibrary")):
+        c.check("UEMcpTools and HT script libraries loaded", False, libs)
+        return
+    c.check("UEMcpTools library loaded", True)
+    r = c.call("run_python", code=REMOVE_SETUP, timeout=300)
+    c.check("remove-nodes setup (Anim Blueprint, SaveGame)", isinstance(r.get("value"), list), r)
+    abp, sg = (r.get("value") or [None, None])[:2]
+    for var, key in (("Alpha", "alt 7"), ("Beta", "alt 8")):
+        r = c.call("toggle_generate", params={"mode": "visibility", "anim_blueprint": abp, "savegame_blueprint": sg,
+                                             "variable": var, "key": key, "visibility": "0"})
+        c.check(f"classic toggle {var}", r.get("success"), r)
+    texts, total = comment_texts(c, abp)
+    c.check("four classic groups", texts == ["HT Init - Alpha", "HT Init - Beta", "HT Update - Alpha", "HT Update - Beta"], texts)
+
+    groups = ["HT Update - Alpha", "HT Init - Alpha"]
+    dry = c.call("blueprint_remove_nodes", path=abp, comments=groups)
+    kept = [k for g in dry.get("groups", []) for k in g.get("kept", [])]
+    c.check("dry run: nothing applied, events kept, no outside links", dry.get("applied") is False
+            and dry.get("remove", 0) > 10 and any("(Event)" in k for k in kept) and dry.get("links_cut") == [], dry)
+    texts_mid, total_mid = comment_texts(c, abp)
+    c.check("dry run changed nothing", (texts_mid, total_mid) == (texts, total), (texts_mid, total_mid))
+
+    done = c.call("blueprint_remove_nodes", path=abp, comments=groups, apply=True)
+    c.check("apply removes the dry-run set and compiles", done.get("removed") == dry.get("remove")
+            and done.get("compiled"), done)
+    texts_after, total_after = comment_texts(c, abp)
+    c.check("Alpha groups gone, Beta intact", texts_after == ["HT Init - Beta", "HT Update - Beta"]
+            and total_after == total - dry.get("remove", 0), (texts_after, total_after, total))
+    keys = c.call("blueprint_graph", path=abp, graph="EventGraph", function="WasInputKeyJustPressed")
+    c.check("only Beta's key handler is left", keys.get("matched") == 1
+            and keys["nodes"][0].get("inputs", {}).get("Key") == "Eight", keys)
+    ev = c.call("blueprint_graph", path=abp, graph="EventGraph", kind="Event")
+    names = {n.get("event") for n in ev.get("nodes", [])}
+    c.check("engine events kept", {"BlueprintUpdateAnimation", "BlueprintInitializeAnimation"} <= names, sorted(map(str, names)))
+    r = c.call("run_python", code=f"import unreal\nunreal.BlueprintEditorLibrary.compile_blueprint(unreal.load_asset('{abp}'))\n'ok'")
+    errors = [ln for ln in r.get("log", []) if "error" in ln.lower()]
+    c.check("Anim Blueprint compiles without errors", r.get("value") == "ok" and not errors, errors or r)
+
+    c.call("console_command", command="TRANSACTION UNDO")
+    texts_undo, total_undo = comment_texts(c, abp)
+    c.check("one undo brings the groups back", (texts_undo, total_undo) == (texts, total), (texts_undo, total_undo))
+
+    bad = c.call("blueprint_remove_nodes", path=abp, nodes=["K2Node_Missing_1"], apply=True)
+    c.check("unknown node name is refused", "__error__" in bad, bad)
+    root = c.call("blueprint_graph", path=abp, graph="AnimGraph", kind="Root")
+    rid = (root.get("nodes") or [{}])[0].get("id")
+    bad = c.call("blueprint_remove_nodes", path=abp, graph="AnimGraph", nodes=[rid], apply=True)
+    c.check("undeletable node is refused, nothing removed", "cannot be deleted" in bad.get("__error__", ""), bad)
+    texts_end, total_end = comment_texts(c, abp)
+    c.check("refusals changed nothing", (texts_end, total_end) == (texts, total), (texts_end, total_end))
+
+
 def main() -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--project", required=True)
     p.add_argument("--plugins", action="store_true", help="also check the HT script library tools")
+    p.add_argument("--remove-nodes", action="store_true",
+                   help="only check blueprint_remove_nodes (needs the UEMcpTools and HT plugins)")
     a = p.parse_args()
     if "ueproject" in a.project.replace("\\", "/").lower():
         raise SystemExit("refusing to run against a real project; use the scratch project")
     c = Checker(build(App(a.project, timeout=120)))
     try:
-        run(c)
-        if a.plugins:
-            run_plugins(c)
+        if a.remove_nodes:
+            run_remove_nodes(c)
+        else:
+            run(c)
+            if a.plugins:
+                run_plugins(c)
     except Exception:  # noqa: BLE001
         traceback.print_exc()
         c.failures.append("exception")

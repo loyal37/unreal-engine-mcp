@@ -67,7 +67,7 @@ def _backup(paths: list[str]) -> list[str]:
 @expose
 def script_libraries() -> dict:
     out = {}
-    for name in (HT, PANEL):
+    for name in (HT, PANEL, "UEMcpBlueprintLibrary"):
         cls = getattr(unreal, name, None)
         out[name] = sorted(n for n in dir(cls) if not n.startswith("_") and n not in dir(unreal.Object)) if cls else None
     return out

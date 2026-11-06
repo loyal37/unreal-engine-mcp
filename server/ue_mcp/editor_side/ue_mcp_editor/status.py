@@ -25,7 +25,8 @@ BLOCKED_CONSOLE = ("quit", "exit", "crash", "debug crash", "debug assert", "debu
 
 
 def _script_libraries() -> dict:
-    return {name: hasattr(unreal, name) for name in ("HTModScriptLibrary", "NTEPanelScriptLibrary")}
+    return {name: hasattr(unreal, name) for name in ("HTModScriptLibrary", "NTEPanelScriptLibrary",
+                                                      "UEMcpBlueprintLibrary")}
 
 
 @expose

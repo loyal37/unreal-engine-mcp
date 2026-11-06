@@ -72,6 +72,47 @@ class T3DTests(unittest.TestCase):
         self.assertTrue(t3d.matches(call, function="setmat", pin_value="32"))
         self.assertFalse(t3d.matches(call, pin_value="31"))
 
+    def test_group_removal_keeps_shared_entries(self):
+        def obj(cls, name, *body):
+            return [f'   Begin Object Class=/Script/BlueprintGraph.{cls} Name="{name}" ExportPath="x"', '   End Object',
+                    f'   Begin Object Name="{name}" ExportPath="x"', *("      " + b for b in body), '   End Object']
+        names = ["K2Node_Event_0", "K2Node_ExecutionSequence_0", "K2Node_ExecutionSequence_1", "K2Node_CallFunction_0",
+                 "K2Node_CallFunction_1", "EdGraphNode_Comment_0", "EdGraphNode_Comment_1"]
+        lines = ['Begin Object Class=/Script/Engine.EdGraph Name="EventGraph" ExportPath="x"']
+        lines += obj("K2Node_Event", names[0], "NodePosX=-1500", "NodePosY=100",
+                     PIN.format(id="E1", name="then", dir="EGPD_Output", cat="exec",
+                                extra="LinkedTo=(K2Node_ExecutionSequence_0 S0,),"))
+        lines += obj("K2Node_ExecutionSequence", names[1], "NodePosX=-1240", "NodePosY=100",
+                     PIN.format(id="S0", name="execute", dir="EGPD_Input", cat="exec", extra="LinkedTo=(K2Node_Event_0 E1,),"),
+                     PIN.format(id="S1", name="then_0", dir="EGPD_Output", cat="exec",
+                                extra="LinkedTo=(K2Node_ExecutionSequence_1 Q0,),"))
+        lines += obj("K2Node_ExecutionSequence", names[2], "NodePosX=-500", "NodePosY=200",  # owned by the group
+                     PIN.format(id="Q0", name="execute", dir="EGPD_Input", cat="exec",
+                                extra="LinkedTo=(K2Node_ExecutionSequence_0 S1,),"),
+                     PIN.format(id="Q1", name="then_0", dir="EGPD_Output", cat="exec",
+                                extra="LinkedTo=(K2Node_CallFunction_0 F0,),"))
+        lines += obj("K2Node_CallFunction", names[3], "NodePosX=0", "NodePosY=300",
+                     PIN.format(id="F0", name="execute", dir="EGPD_Input", cat="exec",
+                                extra="LinkedTo=(K2Node_ExecutionSequence_1 Q1,),"),
+                     PIN.format(id="F1", name="ReturnValue", dir="EGPD_Output", cat="bool",
+                                extra="LinkedTo=(K2Node_CallFunction_1 G0,),"))
+        lines += obj("K2Node_CallFunction", names[4], "NodePosX=6000", "NodePosY=300",  # outside the box
+                     PIN.format(id="G0", name="A", dir="EGPD_Input", cat="bool", extra="LinkedTo=(K2Node_CallFunction_0 F1,),"))
+        lines += obj("EdGraphNode_Comment", names[5], "NodePosX=-1600", "NodePosY=0", "NodeWidth=5000",
+                     "NodeHeight=1800", 'NodeComment="HT Update - cloth"')
+        lines += obj("EdGraphNode_Comment", names[6], "NodePosX=-1600", "NodePosY=4000",  # default 400 x 100
+                     'NodeComment="HT Update - other"')
+        lines += [f'   Nodes({i})="/Script/BlueprintGraph.X\'{n}\'"' for i, n in enumerate(names)] + ["End Object"]
+        g = t3d.parse_graph("\n".join(lines) + "\n")
+        self.assertEqual(g.nodes["EdGraphNode_Comment_1"].size, [400, 100])
+        plan = t3d.group_removal(g, ["HT Update - cloth"], [])
+        self.assertEqual(plan["remove"], ["EdGraphNode_Comment_0", "K2Node_ExecutionSequence_1", "K2Node_CallFunction_0"])
+        self.assertEqual(plan["groups"][0]["kept"], ["K2Node_Event_0 (Event)", "K2Node_ExecutionSequence_0 (ExecutionSequence)"])
+        self.assertEqual(plan["links_cut"], ["K2Node_CallFunction_0.ReturnValue -> K2Node_CallFunction_1.A"])
+        plan = t3d.group_removal(g, ["HT Update - nope"], ["K2Node_CallFunction_1", "missing"])
+        self.assertEqual((plan["missing_comments"], plan["missing_nodes"], plan["remove"]),
+                         (["HT Update - nope"], ["missing"], ["K2Node_CallFunction_1"]))
+
 
 if __name__ == "__main__":
     unittest.main()

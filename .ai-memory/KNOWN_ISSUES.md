@@ -7,4 +7,5 @@
 - `material_instance_build` clears the parent material's graph (plugin behaviour); the tool says so.
 - `cooked_export` does not cook; it copies what the last cook produced and flags cooked files older than the saved asset.
 - `game_*` tools: not yet run against the live game. Parameter names the editor does not list stay as `name#0x...`. Actors are found by `objects <text>_C`; a character whose actor class name does not contain the text is not found.
+- `blueprint_remove_nodes` finds a group by node positions inside the comment box (membership is not saved). A node someone dragged into the box from another group is taken too; the dry run's `links_cut` shows such cross links, so read it before `apply`. Nested boxes: the inner comment stays (comments are never taken implicitly) but the nodes inside it are taken with the outer group.
 - `blueprint_graph` on a large graph exports tens of MB (elyms EventGraph: 72 MB UTF-16, about 2 s end to end).

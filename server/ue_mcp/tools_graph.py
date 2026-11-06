@@ -31,20 +31,11 @@ output links.""",
                         variable: str | None = None, event: str | None = None, kind: str | None = None,
                         pin_value: str | None = None, text: str | None = None, reachable_from: str | None = None,
                         group_by_pin: str | None = None, details: bool = False, limit: int = 150):
-        out_dir = str(app.link.work_dir / "graphs")
         if not graph:
-            listing = app.call("export_graphs", {"path": path, "out_dir": out_dir, "graphs": []}, timeout=120)
+            listing = app.call("export_graphs", {"path": path, "out_dir": _out_dir(app), "graphs": []}, timeout=120)
             return {"asset": listing["asset"], "class": listing["class"], "graphs": listing["graphs"],
                     "hint": "pass graph=<name> to read one"}
-        exported = app.call("export_graphs", {"path": path, "out_dir": out_dir, "graphs": [graph]}, timeout=600)
-        info = exported["files"][0]
-        try:
-            g = t3d.parse_graph(t3d.read_text(info["file"]))
-        finally:
-            try:
-                os.remove(info["file"])
-            except OSError:
-                pass
+        exported, g = _read_graph(app, path, graph)
         if reachable_from:
             starts = t3d.find_event(g, reachable_from)
             if not starts:
@@ -79,3 +70,59 @@ output links.""",
         if len(hits) > limit:
             result["truncated"] = f"{len(hits) - limit} more nodes; narrow the filters or raise limit"
         return result
+
+    @srv.tool("blueprint_remove_nodes", """
+Removes nodes from a Blueprint / Anim Blueprint graph as ONE undo step (not saved). `comments`:
+exact comment texts; each such comment box goes with every node inside it, except engine events,
+the Sequence an event runs directly, and other comments (several generated groups hang on those).
+`nodes`: node ids as blueprint_graph shows them. Without apply=true nothing changes: the result
+says what would go, what stays, and which links to remaining nodes would be cut. With apply the
+Blueprint is compiled afterwards (compile=false to skip). Needs the UEMcpTools editor plugin.""",
+              {"path": STR, "graph": STR, "comments": {"type": "array", "items": STR},
+               "nodes": {"type": "array", "items": STR}, "apply": BOOL, "compile": BOOL}, ["path"],
+              read_only=False, destructive=True)
+    def blueprint_remove_nodes(path: str, graph: str = "EventGraph", comments: list | None = None,
+                               nodes: list | None = None, apply: bool = False, compile: bool = True):
+        if not comments and not nodes:
+            raise ToolError("give comments and/or nodes")
+        exported, g = _read_graph(app, path, graph)
+        plan = t3d.group_removal(g, list(comments or []), list(nodes or []))
+        if plan["missing_comments"] or plan["missing_nodes"]:
+            found = sorted({n.comment for n in g.nodes.values() if n.cls == t3d.COMMENT_CLASS and n.comment})
+            raise ToolError(f"not in {graph}: comments {plan['missing_comments']}, nodes {plan['missing_nodes']}; "
+                            f"comments in the graph: {found[:80]}")
+        kinds = collections.Counter(g.nodes[n].function or g.nodes[n].variable or g.nodes[n].kind
+                                    for n in plan["remove"])
+        result = {"asset": exported["asset"], "graph": graph, "nodes_in_graph": len(g.nodes),
+                  "remove": len(plan["remove"]), "by_name": dict(kinds.most_common(40)), "groups": plan["groups"],
+                  "links_cut": plan["links_cut"][:100]}
+        if len(plan["links_cut"]) > 100:
+            result["links_cut_more"] = len(plan["links_cut"]) - 100
+        if not apply:
+            result["applied"] = False
+            result["hint"] = "nothing changed; pass apply=true to remove"
+            return result
+        done = app.call("remove_graph_nodes", {"path": path, "graph": graph, "names": plan["remove"],
+                                                "compile": compile}, timeout=600)
+        result["applied"] = True
+        result["removed"] = len(done["removed"])
+        result["compiled"] = done.get("compiled", False)
+        result["note"] = "not saved; Ctrl+Z in the editor undoes the removal (one step)"
+        return result
+
+
+def _out_dir(app: App) -> str:
+    return str(app.link.work_dir / "graphs")
+
+
+def _read_graph(app: App, path: str, graph: str):
+    exported = app.call("export_graphs", {"path": path, "out_dir": _out_dir(app), "graphs": [graph]}, timeout=600)
+    info = exported["files"][0]
+    try:
+        g = t3d.parse_graph(t3d.read_text(info["file"]))
+    finally:
+        try:
+            os.remove(info["file"])
+        except OSError:
+            pass
+    return exported, g

@@ -5,6 +5,10 @@
 - Requested from the HT nested-toggle session after the user found headless commandlet runs too slow. Plan given first; the user asked for a mod-focused MCP (call the HT plugins, edit material instances), pointed at GitHub projects for reference (runreal/unreal-mcp, aadeshrao123/Unreal-MCP, ChiR24/Unreal_mcp, uuuuzz/UEBridgeMCP), then said to build it in `E:\unreal engine mcp` with `.ai-memory` first and finish all three phases.
 - Verified: remote execution discovery works with bind `0.0.0.0`; one command connection per editor; engine client truncates large replies; plugin generators are not script-callable.
 
+## 2026-11-06 - Editor plugin for removing graph nodes
+
+- The user asked whether the older characters' blueprints can move to the toggle graph form. Inventory (string scan, UE closed): 13 AnimBPs with 10-23 classic `HT Update` groups each. Installed HT 1.6.4 / panel 0.1.26 while UE was closed. My plan of an importer in the HT plugin was turned down in favour of the MCP ("you have the MCP"); the one gap, deleting K2 nodes, became the MCP's own `UEMcpTools` plugin at the user's request ("can't you add this to the MCP"). Built, checked live 16/16 on a scratch editor, installed in HT.
+
 ## 2026-11-06 - First real use and improvements
 
 - The user reported slot 32's toggle tree colour resetting after re-entering the game. With the MCP plus ad hoc T3D parsing and HT Reload queries: the generated AnimBP treats slots 26-37 alike; the game handles the game-style slot name `cloth1` specially; after the user renamed it, slot 32 kept the tree's MID in the game. Recorded in HT's KNOWN_ISSUES.

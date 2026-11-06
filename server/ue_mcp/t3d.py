@@ -8,6 +8,14 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+COMMENT_CLASS = "EdGraphNode_Comment"
+COMMENT_DEFAULT_SIZE = (400, 100)  # UEdGraphNode_Comment constructor
+# Entry nodes that several generated groups hang on; removing a group never takes them.
+EVENT_CLASSES = {"K2Node_Event", "K2Node_ComponentBoundEvent", "K2Node_ActorBoundEvent", "K2Node_InputAction",
+                 "K2Node_InputKey", "K2Node_InputAxisEvent", "K2Node_InputAxisKeyEvent", "K2Node_InputTouch",
+                 "K2Node_EnhancedInputAction"}
+UNDELETABLE_CLASSES = {"K2Node_FunctionEntry", "K2Node_FunctionResult", "K2Node_Tunnel", "AnimGraphNode_Root"}
+
 _DECL = re.compile(r'^(\s*)Begin Object Class=(\S+) Name="([^"]+)"')
 _DEF = re.compile(r'^(\s*)Begin Object Name="([^"]+)"')
 _NODE_ENTRY = re.compile(r"^\s*Nodes\(\d+\)=\"?[^']*'([^']+)'")
@@ -67,6 +75,13 @@ class Node:
     @property
     def pos(self) -> list[int]:
         return [int(self.props.get("NodePosX", 0) or 0), int(self.props.get("NodePosY", 0) or 0)]
+
+    @property
+    def size(self) -> list[int]:
+        """Width and height as saved (comment boxes); T3D leaves out values equal to the default."""
+        dw, dh = COMMENT_DEFAULT_SIZE if self.cls == COMMENT_CLASS else (0, 0)
+        w, h = self.props.get("NodeWidth"), self.props.get("NodeHeight")
+        return [int(w) if w else dw, int(h) if h else dh]
 
     def pin(self, name: str) -> Pin | None:
         return next((p for p in self.pins if p.name == name), None)
@@ -252,6 +267,72 @@ def summarize(graph: Graph, node: Node, details: bool = False) -> dict:
 _STANDARD_PROPS = {"NodePosX", "NodePosY", "NodeGuid", "NodeWidth", "NodeHeight", "FunctionReference", "VariableReference",
                    "EventReference", "CustomFunctionName", "NodeComment", "bCommentBubbleVisible", "ErrorType",
                    "ErrorMsg", "bOverrideFunction", "bIsPureFunc", "bIsConstFunc"}
+
+
+def comments_with_text(graph: Graph, text: str) -> list[Node]:
+    return [n for n in graph.nodes.values() if n.cls == COMMENT_CLASS and (n.comment or "") == text]
+
+
+def nodes_in_box(graph: Graph, comment: Node) -> list[str]:
+    """Nodes whose saved position lies inside the comment box. Comment membership itself is not
+    saved; this is how the HT generators find a generated group again."""
+    x, y = comment.pos
+    w, h = comment.size
+    return [n.name for n in graph.nodes.values()
+            if n is not comment and x <= n.pos[0] <= x + w and y <= n.pos[1] <= y + h]
+
+
+def is_shared_entry(graph: Graph, node: Node) -> bool:
+    """Comments, engine events (custom events are not), function entry/result nodes, and a
+    Sequence that an event runs directly (the dispatch generated groups attach to)."""
+    if node.cls == COMMENT_CLASS or node.cls in EVENT_CLASSES or node.cls in UNDELETABLE_CLASSES:
+        return True
+    if node.cls == "K2Node_ExecutionSequence":
+        for p in node.pins:
+            if p.direction == "in" and p.category == "exec":
+                for src, _ in p.links:
+                    s = graph.nodes.get(src)
+                    if s is not None and s.cls in EVENT_CLASSES:
+                        return True
+    return False
+
+
+def group_removal(graph: Graph, comments: list[str], names: list[str]) -> dict:
+    """What removing these comment groups and named nodes takes: each comment box with the nodes
+    inside it except shared entry nodes, plus the named nodes. Also lists links from removed
+    nodes to nodes that stay (other than the shared entries), which would be cut."""
+    remove: list[str] = []
+    groups, missing_comments, missing_nodes = [], [], []
+    for text in comments:
+        found = comments_with_text(graph, text)
+        if not found:
+            missing_comments.append(text)
+            continue
+        for c in found:
+            inside = nodes_in_box(graph, c)
+            kept = [n for n in inside if is_shared_entry(graph, graph.nodes[n])]
+            taken = [n for n in inside if n not in kept]
+            groups.append({"comment": text, "id": c.name, "nodes": len(taken),
+                           "kept": [f"{n} ({graph.nodes[n].kind})" for n in kept]})
+            for n in [c.name] + taken:
+                if n not in remove:
+                    remove.append(n)
+    for n in names:
+        if n not in graph.nodes:
+            missing_nodes.append(n)
+        elif n not in remove:
+            remove.append(n)
+    taken_set = set(remove)
+    cut = []
+    for n in remove:
+        for p in graph.nodes[n].pins:
+            for other, pid in p.links:
+                o = graph.nodes.get(other)
+                if o is None or other in taken_set or is_shared_entry(graph, o):
+                    continue
+                cut.append(f"{n}.{p.name} -> {pin_label(graph, other, pid)}")
+    return {"remove": remove, "groups": groups, "missing_comments": missing_comments,
+            "missing_nodes": missing_nodes, "links_cut": cut}
 
 
 def matches(node: Node, function=None, variable=None, event=None, kind=None, pin_value=None, text=None) -> bool:
