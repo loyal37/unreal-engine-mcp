@@ -9,8 +9,8 @@ from .mcp_stdio import Image, Server, ToolError
 VERSION = "0.1.0"
 
 INSTRUCTIONS = """\
-Works with the user's RUNNING Unreal Editor through Python remote execution. Never asks the editor
-to close, never launches commandlets.
+Works with Unreal Editor through Python remote execution. `editor_start` opens the configured project.
+With `--auto-start`, tools that need an editor open it on demand.
 - Nothing is saved until save_assets. Ask the user before saving; edits stay in the editor's
   unsaved state and are undoable with Ctrl+Z (each tool call is one undo step).
 - material_parameters tells whether each parameter is visible in the material instance editor:
@@ -30,23 +30,33 @@ def build(app: App) -> Server:
     srv = Server("unreal-editor", VERSION, INSTRUCTIONS)
 
     # ------------------------------------------------------------------ status, python, logs
+    @srv.tool("editor_start", """
+Opens the configured Unreal project in Unreal Editor and waits for a working remote connection.
+Uses the running editor if the project is already open. The server's --editor-exe and
+--startup-timeout options configure the launch.""", read_only=False)
+    def editor_start():
+        st = app.call("status", start_if_needed=True)
+        st["connected"] = True
+        return st
+
     @srv.tool("editor_status", """
 Which editor is running: project file, engine version, editor process, Play-In-Editor state,
 unsaved packages, open asset editors, which HT script libraries are loaded, and the log file.
-Also lists every editor that answers discovery.""")
+Also lists every editor that answers discovery. Opens the configured project when the server
+has --auto-start enabled.""", read_only=not app.link.auto_start)
     def editor_status():
-        nodes = app.link.discover()
-        listing = [{"project_root": n.project_root, "project_name": n.info.get("project_name"),
-                    "engine_version": n.info.get("engine_version"), "node_id": n.node_id} for n in nodes]
         try:
             st = app.call("status")
         except ToolError as e:
-            return {"connected": False, "error": str(e), "editors_answering": listing,
-                    "remote_execution_enabled_in_project": app.link.settings.enabled}
-        st["connected"] = True
-        st["log_file"] = str(app.log_path())
-        st["editors_answering"] = listing
-        st["server"] = {"version": VERSION, "helper": helper_hash()}
+            st = {"connected": False, "error": str(e),
+                  "remote_execution_enabled_in_project": app.link.settings.enabled}
+        else:
+            st["connected"] = True
+            st["log_file"] = str(app.log_path())
+            st["server"] = {"version": VERSION, "helper": helper_hash()}
+        nodes = app.link.discover()
+        st["editors_answering"] = [{"project_root": n.project_root, "project_name": n.info.get("project_name"),
+                                    "engine_version": n.info.get("engine_version"), "node_id": n.node_id} for n in nodes]
         return st
 
     @srv.tool("run_python", """
@@ -101,6 +111,8 @@ editor's windows.""",
     def take_screenshot(window: str | None = None, max_width: int = 1600, list_windows: bool = False):
         pid = app.editor_pid()
         windows = screenshot.list_windows(pid)
+        if not windows and app.link.auto_start:
+            windows = screenshot.list_windows(app.call("status")["pid"])
         if not windows:
             raise ToolError("the editor has no visible window")
         if list_windows:

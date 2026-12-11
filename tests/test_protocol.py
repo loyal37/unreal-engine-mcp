@@ -4,13 +4,16 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "server"))
 
 from ue_mcp import logs  # noqa: E402
+from ue_mcp.app import App  # noqa: E402
 from ue_mcp.mcp_stdio import Server, ToolError  # noqa: E402
 from ue_mcp.screenshot import encode_png  # noqa: E402
+from ue_mcp.tools import build  # noqa: E402
 
 
 class StdioTests(unittest.TestCase):
@@ -30,8 +33,9 @@ class StdioTests(unittest.TestCase):
         self.assertEqual([r["id"] for r in replies], [1, 2, 3])
         self.assertEqual(replies[0]["result"]["protocolVersion"], "2025-06-18")
         names = {t["name"] for t in replies[1]["result"]["tools"]}
-        for required in ("run_python", "editor_status", "asset_info", "material_parameters", "material_graph",
-                         "material_add_parameter", "instance_set_parameters", "mesh_slots", "save_assets", "output_log"):
+        for required in ("run_python", "editor_status", "editor_start", "asset_info", "material_parameters", "material_graph",
+                         "material_add_parameter", "instance_set_parameters", "mesh_slots", "save_assets", "output_log",
+                         "blueprint_graph_actions", "blueprint_edit_graph"):
             self.assertIn(required, names)
         self.assertTrue(replies[2]["result"]["isError"])
         self.assertIn("unknown argument", replies[2]["result"]["content"][0]["text"])
@@ -74,6 +78,19 @@ class PngTests(unittest.TestCase):
         png = encode_png(bytes([0, 0, 255, 0]) * 4, 2, 2)
         self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
         self.assertIn(b"IHDR", png)
+
+
+class EditorToolTests(unittest.TestCase):
+    def test_screenshot_reconnects_when_the_cached_pid_has_no_window(self):
+        with tempfile.TemporaryDirectory() as project:
+            app = App(project, auto_start=True)
+            tool = build(app).tools["screenshot"].fn
+            windows = [{"title": "Unreal Editor", "width": 800, "height": 600, "minimized": False}]
+            with patch.object(app, "editor_pid", return_value=123), \
+                    patch.object(app, "call", return_value={"pid": 456}) as call, \
+                    patch("ue_mcp.screenshot.list_windows", side_effect=[[], windows]):
+                self.assertEqual(tool(list_windows=True), {"windows": windows})
+                call.assert_called_once_with("status")
 
 
 if __name__ == "__main__":

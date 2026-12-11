@@ -1,6 +1,6 @@
 # Unreal Engine MCP
 
-An MCP server that lets Claude Code work with a **running** Unreal Editor (UE 5.6) while you make
+An MCP server that lets Claude Code work with a **running** Unreal Editor (UE 5.4.4 and 5.6.1) while you make
 character mods: inspect and edit materials and material instances, mesh slots and textures, read the
 log, take screenshots, and drive the HT mod plugins (toggle trees, the NTE panel, the material
 instance builder) — without closing the editor, launching headless commandlets or reading
@@ -13,7 +13,8 @@ do at all, such as removing Blueprint graph nodes.
 
 ## Requirements
 
-- Unreal Editor 5.6 with the **Python Editor Script Plugin** enabled in the project.
+- Unreal Editor 5.4.4 or 5.6.1 with the **Python Editor Script Plugin** and **Editor Scripting Utilities**
+  enabled in the project.
 - Remote execution enabled for the project (Project Settings → Plugins → Python → *Enable Remote
   Execution*). In `Config/DefaultEngine.ini`:
 
@@ -29,12 +30,12 @@ do at all, such as removing Blueprint graph nodes.
 - For the plugin tools: HT Blueprint Toggle Tool **1.6.4** and NTE Panel System **0.1.26** or later
   (they add `unreal.HTModScriptLibrary` and `unreal.NTEPanelScriptLibrary`). Everything else works
   without them; with them, instance-editor visibility comes from the engine itself.
-- For `blueprint_remove_nodes`: the **UEMcpTools** editor plugin from this repo in the project's
+- For Blueprint graph editing: the **UEMcpTools** editor plugin from this repo in the project's
   `Plugins` folder (see [Editor plugin](#editor-plugin-uemcptools)).
 
 ## Setup
 
-1. Open the project in the editor as usual.
+1. Open the project in the editor or configure [on-demand startup](#starting-unreal-editor).
 2. Register the server with Claude Code (user scope, so every session can use it):
 
    ```bash
@@ -63,7 +64,7 @@ one tool from the command line.
 
 | Area | Tools |
 |---|---|
-| Editor | `editor_status`, `run_python`, `console_command`, `output_log`, `screenshot` |
+| Editor | `editor_start`, `editor_status`, `run_python`, `console_command`, `output_log`, `screenshot` |
 | Assets | `find_assets`, `asset_info` (class, parent chain, dependencies, referencers, files), `open_asset`, `unsaved_assets`, `save_assets` |
 | Materials | `material_parameters` (group, default, override, **visible in the instance editor**), `material_graph`, `material_add_parameter`, `material_connect`, `material_expose_parameters` |
 | Instances | `instance_set_parameters` (set / clear overrides, change parent, dry run), `instance_create` |
@@ -71,8 +72,27 @@ one tool from the command line.
 | Toggle trees | `toggle_graph_describe`, `toggle_graph_check`, `toggle_graph_edit`, `toggle_graph_create`, `toggle_graph_refresh_slots`, `toggle_graph_generate` |
 | Generators | `toggle_generate` (classic modes), `material_instance_build`, `panel_scan`, `panel_generate`, `script_libraries` |
 | Packaging | `cooked_export` (the Cooked Asset Exporter without the editor; dry run by default) |
-| Node graphs | `blueprint_graph` (any Blueprint / Anim Blueprint / plugin graph: nodes, pin values, links, exec order from an event, counts by pin value), `blueprint_remove_nodes` (comment groups or named nodes; dry run by default) |
+| Node graphs | `blueprint_graph` (nodes, pins, links and execution order), `blueprint_graph_actions` (Unreal's node menu for the graph), `blueprint_edit_graph` (create, delete, wire, set properties and defaults, move), `blueprint_remove_nodes` (preview and remove groups) |
 | Running game | `game_mesh_materials` (each slot's material, parent and parameter values on a character in the game), `game_query` (HT Reload's read-only queries) |
+
+### Starting Unreal Editor
+
+On Windows, add `--editor-exe` with the path to `UnrealEditor.exe` to your MCP server arguments.
+Then call `editor_start` to open the configured project and wait for its Python connection.
+Add `--auto-start` if you want tools such as `editor_status` or `find_assets` to open the project
+automatically. Startup begins when a tool needs the editor.
+
+```text
+--project "D:\ueproject\HT\HT.uproject" --editor-exe "D:\ue\UE_5.6\Engine\Binaries\Win64\UnrealEditor.exe" --auto-start
+```
+
+The server reuses an open editor for the same project and coordinates startup across MCP sessions.
+The editor window stays available after the tool returns. `--startup-timeout` defaults to 180
+seconds. Set the MCP client's tool timeout to cover startup and the editor operation. For example,
+allow 300 seconds for startup plus a default 60-second editor operation.
+
+Use the same server for a UE 5.4.4 project by setting `--project` to that project's descriptor
+and `--editor-exe` to the executable under its UE 5.4.4 installation.
 
 ### Node graphs
 
@@ -81,6 +101,29 @@ works, including ones not exposed to Python. An export also carries deleted node
 keeps alive (often several stacked copies of regenerated regions); only the nodes in the graph's own
 `Nodes` list are used. Example: `function=SetMaterial, group_by_pin=ElementIndex,
 reachable_from=HTN_Apply_<tree>` counts the material slots a toggle tree sets.
+
+Use `blueprint_graph` with `details=true` to get the exact node and pin names or IDs.
+`blueprint_graph_actions` searches the Unreal node menu by display name, class, category or function
+reference. Pass its action ID to `blueprint_edit_graph` to choose the exact node variant. These two
+tools require UEMcpTools 0.2.0 or newer.
+
+`blueprint_edit_graph` takes a graph name or its full path and applies a list of edits together.
+Assign an alias to a new node to use it in subsequent edits. Connect and disconnect use one
+output pin and one input pin. To replace another connection, disconnect it explicitly or use
+`replace=true`. Unreal validates pin types and handles compatible conversions.
+
+```json
+[
+  {"op":"add","action":"AnimGraphNode_SpringBone","alias":"spring_l","pos":[-500,0],
+   "props":{"Node.SpringBone.BoneName":"ChestSecondary_L","Node.SpringDamping":"9.0"}},
+  {"op":"move","node":"spring_l","pos":[-500,120]}
+]
+```
+
+`set` edits reflected properties using Unreal property paths and text values. For an exposed
+input pin, use `set_pin_default` with the pin name and a text value. Edits compile by default,
+roll back if an operation or compilation fails, and leave the Blueprint available for one-step
+undo. Pass `compile=false` for an intermediate edit you intend to finish later.
 
 `blueprint_remove_nodes` removes whole generated groups by their comment text (for example
 `"HT Update - cloth"`), or nodes by the ids `blueprint_graph` shows. A group is the comment box and
@@ -144,19 +187,26 @@ Claude Code ──stdio──> server/ue_mcp (outside the editor)
 
 ## Editor plugin (UEMcpTools)
 
-`editor_plugin/UEMcpTools` is an editor-only C++ plugin with `unreal.UEMcpBlueprintLibrary`, for the
-few things Python has no API for (now: `RemoveGraphNodes`). The Python side of every tool stays in
-the server, so the plugin changes rarely. Build it in a short path and install it as a binary
-plugin (close the editor for the install; the editor locks the DLL):
+`editor_plugin/UEMcpTools` is an editor-only C++ plugin with `unreal.UEMcpBlueprintLibrary`.
+It exposes native graph actions and edits to the Python helper. Build it in a short path and
+install it as a binary plugin, or stage the upgrade of an existing installation for the next editor
+startup.
 
-```bash
-python scripts/editor_plugin.py build                                # plugin-scoped Build.bat, -NoEngineChanges, host in D:\_mcpb
-python scripts/editor_plugin.py install --project D:\ueproject\HT    # Plugins/UEMcpTools; backs up an earlier install
-python scripts/editor_plugin.py clean                                # removes the build host
+For the local UE 5.6.1 installation, the default engine path is `D:\ue\UE_5.6` and the default
+build host is `D:\_mcpb`. The scripts accept `--engine-root` or `UE_ROOT` for another installation.
+Other engine installations use a separate default build host keyed by version and BuildId. Use
+matching engine arguments for build, install and stage.
+
+```powershell
+python scripts/editor_plugin.py build --engine-root "E:\UE_5.4"
+python scripts/editor_plugin.py install --engine-root "E:\UE_5.4" --project "D:\Projects\UE54\UE54.uproject"
 ```
 
-The project needs no settings change: project plugins load by default. `editor_status` shows whether
-the library is loaded.
+Each binary is tagged with its Unreal BuildId. Installation checks the compiled BuildId and records
+the editor's compatible version in the plugin descriptor. Use `stage` with the same arguments to
+update an existing installation for the next launch while its editor is open. `editor_status`
+reports the running engine version and whether the library loaded. The HT toggle and panel
+tools also need their own matching script libraries.
 
 ## Development
 
@@ -167,11 +217,11 @@ python -m unittest discover -s tests        # offline: protocol, transport (fake
 Tools that change assets are checked against a throwaway scratch editor, never a real project:
 
 ```bash
-python scripts/scratch_editor.py create --dir <scratch> [--plugins <folder with built HT plugins>]
-python scripts/scratch_editor.py start  --dir <scratch>
-python tests/live_scratch.py --project <scratch> [--plugins | --remove-nodes]
+python scripts/scratch_editor.py create --dir <scratch> [--engine-root <engine>] [--plugins <folder with built plugins>]
+python scripts/scratch_editor.py start  --dir <scratch> [--engine-root <engine>]
+python tests/live_scratch.py --project <scratch> [--plugins | --remove-nodes | --edit-graph]
 python scripts/scratch_editor.py stop   --dir <scratch>
 ```
 
-`start` backs up `AutoLoadProject.txt` and `EditorSettings.ini` (every editor launch rewrites them)
-and `stop` restores them, so the editor keeps opening your real project.
+`start` backs up the selected engine version's `AutoLoadProject.txt` and `EditorSettings.ini`.
+`stop` restores them from the recorded version.

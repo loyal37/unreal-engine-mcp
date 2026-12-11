@@ -371,18 +371,170 @@ def run_remove_nodes(c: Checker):
     c.check("refusals changed nothing", (texts_end, total_end) == (texts, total), (texts_end, total_end))
 
 
+EDIT_GRAPH_SETUP = r'''
+import unreal
+tools = unreal.AssetToolsHelpers.get_asset_tools()
+mesh = unreal.EditorAssetLibrary.duplicate_asset("/Engine/EngineMeshes/SkeletalCube", "{root}/SK_Edit")
+factory = unreal.AnimBlueprintFactory()
+factory.set_editor_property("target_skeleton", mesh.get_editor_property("skeleton"))
+factory.set_editor_property("preview_skeletal_mesh", mesh)
+factory.set_editor_property("parent_class", unreal.AnimInstance)
+anim = tools.create_asset("ABP_Edit", "{root}", unreal.AnimBlueprint, factory)
+factory = unreal.BlueprintFactory()
+factory.set_editor_property("parent_class", unreal.Actor)
+actor = tools.create_asset("BP_Edit", "{root}", unreal.Blueprint, factory)
+component = unreal.SkeletalMeshComponent()
+component.set_skeletal_mesh_asset(mesh)
+[anim.get_path_name(), actor.get_path_name(), str(component.get_bone_name(0))]
+'''.replace("{root}", ROOT)
+
+
+def run_edit_graph(c: Checker):
+    result = c.call("run_python", code=EDIT_GRAPH_SETUP, timeout=240)
+    setup = result.get("value")
+    c.check("scratch animation and actor blueprints created", isinstance(setup, list) and len(setup) == 3, result)
+    if not setup:
+        return
+    anim, actor, bone = setup
+
+    def graph(path, name):
+        return c.call("blueprint_graph", path=path, graph=name, details=True)
+
+    def change(path, name, operations):
+        return c.call("blueprint_edit_graph", path=path, graph=name, operations=operations)
+
+    def wire(op, output, output_pin, input_node, input_pin):
+        return {"op": op, "from": {"node": output, "pin": output_pin}, "to": {"node": input_node, "pin": input_pin}}
+
+    report = c.call("blueprint_graph_actions", path=anim, graph="AnimGraph", query="AnimGraphNode_SpringBone")
+    catalog = report.get("actions", [])
+    c.check("native AnimGraph menu offers the Spring Controller", len(catalog) == 1, report)
+    if not catalog:
+        return
+    spring_action = catalog[0]["id"]
+    before = graph(anim, "AnimGraph")
+    root = next(n["id"] for n in before["nodes"] if n["kind"] == "Anim:Root")
+    seed = change(anim, "AnimGraph", [
+        {"op": "add", "action": "AnimGraphNode_LinkedInputPose", "alias": "source", "pos": [-1200, 0]},
+        wire("connect", "source", "Pose", root, "Result"),
+    ])
+    c.check("created and compiled a linked input to output pass-through", seed.get("compiled"), seed)
+    if not seed.get("success"):
+        return
+    source = seed["created"][0]["node"]
+
+    def spring(alias, x):
+        return {"op": "add", "action": spring_action, "alias": alias, "pos": [x, 0],
+                "props": {"Node.SpringBone.BoneName": bone, "Node.SpringStiffness": "90.0",
+                          "Node.SpringDamping": "7.0", "Node.bLimitDisplacement": "True",
+                          "Node.MaxDisplacement": "2.5"}}
+
+    no_implicit_replace = change(anim, "AnimGraph", [
+        spring("orphan", -900),
+        wire("connect", "orphan", "Pose", root, "Result"),
+    ])
+    c.check("an add followed by an unwanted wire replacement rolls back",
+            "replace an existing wire" in no_implicit_replace.get("__error__", "")
+            and "rolled back" in no_implicit_replace.get("__error__", "")
+            and graph(anim, "AnimGraph").get("nodes_in_graph") == 2, no_implicit_replace)
+
+    applied = change(anim, "AnimGraph", [
+        wire("disconnect", source, "Pose", root, "Result"),
+        {"op": "add", "action": "AnimGraphNode_LocalToComponentSpace", "alias": "to_component", "pos": [-1000, 0]},
+        spring("spring_l", -800), spring("spring_r", -600),
+        {"op": "add", "action": "AnimGraphNode_ComponentToLocalSpace", "alias": "to_local", "pos": [-300, 0]},
+        wire("connect", source, "Pose", "to_component", "LocalPose"),
+        wire("connect", "to_component", "ComponentPose", "spring_l", "ComponentPose"),
+        wire("connect", "spring_l", "Pose", "spring_r", "ComponentPose"),
+        wire("connect", "spring_r", "Pose", "to_local", "ComponentPose"),
+        wire("connect", "to_local", "Pose", root, "Result"),
+        {"op": "set", "node": "spring_l", "props": {"Node.SpringDamping": "9.0"}},
+        {"op": "move", "node": "spring_r", "pos": [-600, 96]},
+    ])
+    c.check("inserted both conversions and two spring nodes in one compiling batch",
+            applied.get("compiled") and len(applied.get("created", [])) == 4, applied)
+    if not applied.get("success"):
+        return
+    edited = graph(anim, "AnimGraph")
+    nodes = {n["id"]: n for n in edited["nodes"]}
+    aliases = {entry["alias"]: entry["node"] for entry in applied["created"]}
+    spring_l = nodes[aliases["spring_l"]]
+    spring_r = nodes[aliases["spring_r"]]
+    c.check("bone and damping values, position and pose chain survive compilation",
+            bone in spring_l.get("props", {}).get("Node", "")
+            and "SpringDamping=9." in spring_l.get("props", {}).get("Node", "")
+            and spring_r["pos"] == [-600, 96]
+            and spring_r["inputs"]["ComponentPose"] == f"<- {spring_l['id']}.Pose"
+            and nodes[root]["inputs"]["Result"] == f"<- {aliases['to_local']}.Pose", edited)
+
+    existing = change(anim, "AnimGraph", [wire("connect", aliases["to_local"], "Pose", root, "Result")])
+    c.check("reconnecting an existing wire is a no-op", existing.get("success") and not existing.get("compiled"), existing)
+    bad = change(anim, "AnimGraph", [
+        wire("disconnect", aliases["to_local"], "Pose", root, "Result"),
+        wire("connect", source, "Pose", root, "MissingPin"),
+    ])
+    after_error = graph(anim, "AnimGraph")
+    root_after = next(n for n in after_error["nodes"] if n["id"] == root)
+    c.check("a failed pin lookup restores a wire disconnected earlier in the batch",
+            "rolled back" in bad.get("__error__", "") and root_after["inputs"] == nodes[root]["inputs"], bad)
+    c.call("console_command", command="TRANSACTION UNDO")
+    undone = graph(anim, "AnimGraph")
+    c.check("one undo restores the original animation pose path", undone.get("nodes_in_graph") == 2
+            and next(n for n in undone["nodes"] if n["id"] == root)["inputs"]["Result"] == f"<- {source}.Pose", undone)
+
+    found = c.call("blueprint_graph_actions", path=actor, graph="EventGraph", query="PrintString")
+    print_action = next((a["id"] for a in found.get("actions", []) if "PrintString" in a.get("reference", "")), None)
+    c.check("function calls are discoverable in a regular Blueprint", bool(print_action), found)
+    if not print_action:
+        return
+    event = change(actor, "EventGraph", [
+        {"op": "add", "action": "K2Node_CustomEvent", "alias": "entry"},
+        {"op": "add", "action": print_action, "alias": "print", "pos": [300, 0]},
+        wire("connect", "entry", "then", "print", "execute"),
+        {"op": "set_pin_default", "node": "print", "pin": "InString", "value": "Graph edit test"},
+    ])
+    event_view = graph(actor, "EventGraph")
+    call = next((n for n in event_view.get("nodes", []) if n.get("function") == "PrintString"), {})
+    c.check("regular Blueprint compiles with an exec wire and string pin default",
+            event.get("compiled") and call.get("inputs", {}).get("InString") == "Graph edit test", (event, call))
+    if not call:
+        return
+    removed = change(actor, "EventGraph", [{"op": "remove", "node": call["id"]}])
+    c.check("delete removes the function node and compiles", removed.get("compiled") and removed.get("removed") == [call["id"]],
+            removed)
+
+    c.call("run_python", code='unreal.load_asset("/Engine/EditorBlueprintResources/StandardMacros.StandardMacros")')
+    macros = c.call("blueprint_graph_actions", path=actor, graph="EventGraph", query="K2Node_MacroInstance", limit=150)
+    loop = next((a["id"] for a in macros.get("actions", []) if "ForEachLoop" in a["reference"]
+                 or a["label"].lower() == "for each loop"), None)
+    c.check("engine For Each Loop action is available for a compiler failure test", bool(loop), macros)
+    if loop:
+        entry = next(entry["node"] for entry in event["created"] if entry["alias"] == "entry")
+        before = graph(actor, "EventGraph")["nodes_in_graph"]
+        bad_compile = change(actor, "EventGraph", [
+            {"op": "add", "action": loop, "alias": "loop"},
+            wire("connect", entry, "then", "loop", "Exec"),
+        ])
+        error = bad_compile.get("__error__", "")
+        c.check("compiler failure rolls the entire batch back", "compilation failed" in error and "rolled back" in error
+                and graph(actor, "EventGraph")["nodes_in_graph"] == before, bad_compile)
+
+
 def main() -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--project", required=True)
     p.add_argument("--plugins", action="store_true", help="also check the HT script library tools")
     p.add_argument("--remove-nodes", action="store_true",
                    help="only check blueprint_remove_nodes (needs the UEMcpTools and HT plugins)")
+    p.add_argument("--edit-graph", action="store_true", help="only check graph editing (needs UEMcpTools 0.2.0+)")
     a = p.parse_args()
     if "ueproject" in a.project.replace("\\", "/").lower():
         raise SystemExit("refusing to run against a real project; use the scratch project")
     c = Checker(build(App(a.project, timeout=120)))
     try:
-        if a.remove_nodes:
+        if a.edit_graph:
+            run_edit_graph(c)
+        elif a.remove_nodes:
             run_remove_nodes(c)
         else:
             run(c)

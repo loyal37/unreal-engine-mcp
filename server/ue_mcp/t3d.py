@@ -238,7 +238,19 @@ def summarize(graph: Graph, node: Node, details: bool = False) -> dict:
         if value:
             d[key] = value
     if details:
+        d["class"] = node.cls
         d["pos"] = node.pos
+        pins = []
+        for p in node.pins:
+            pin = {"id": p.id, "name": p.name, "direction": p.direction, "category": p.category}
+            if p.links:
+                pin["links"] = [{"node": name, "pin": pin_id} for name, pin_id in p.links]
+            if p.default is not None:
+                pin["default"] = p.default
+            if p.default_object:
+                pin["default_object"] = p.default_object
+            pins.append(pin)
+        d["pins"] = pins
     inputs = {}
     for p in node.pins:
         if p.direction != "in" or p.category == "exec" or p.name == "self" and not p.links:

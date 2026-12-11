@@ -1,9 +1,9 @@
 {
 	"FileVersion": 3,
-	"Version": 1,
-	"VersionName": "0.1.0",
+	"Version": 2,
+	"VersionName": "0.2.0",
 	"FriendlyName": "UE MCP Editor Tools",
-	"Description": "Editor-only script functions for the Unreal Engine MCP server, for editing that Python has no API for (removing Blueprint graph nodes).",
+	"Description": "Editor-only script functions for inspecting and editing Unreal Blueprint graphs through MCP.",
 	"Category": "Editor",
 	"CreatedBy": "loyal37",
 	"CreatedByURL": "",

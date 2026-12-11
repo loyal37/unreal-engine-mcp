@@ -1,14 +1,10 @@
 #include "UEMcpBlueprintLibrary.h"
+#include "UEMcpGraphCommon.h"
 
-#include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
-#include "EdGraph/EdGraph.h"
 #include "EdGraph/EdGraphNode.h"
-#include "Engine/Blueprint.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "ScopedTransaction.h"
-#include "Serialization/JsonSerializer.h"
-#include "Serialization/JsonWriter.h"
 
 #define LOCTEXT_NAMESPACE "UEMcpTools"
 
@@ -25,28 +21,6 @@ namespace UEMcpTools
 		return Out;
 	}
 
-	static FString ToJsonString(const TSharedRef<FJsonObject>& Object)
-	{
-		FString Out;
-		const TSharedRef<TJsonWriter<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>> Writer =
-			TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Out);
-		FJsonSerializer::Serialize(Object, Writer);
-		return Out;
-	}
-
-	static UEdGraph* FindGraphByName(UBlueprint* Blueprint, const FString& GraphName)
-	{
-		TArray<UEdGraph*> Graphs;
-		Blueprint->GetAllGraphs(Graphs);
-		for (UEdGraph* Graph : Graphs)
-		{
-			if (Graph && Graph->GetName() == GraphName)
-			{
-				return Graph;
-			}
-		}
-		return nullptr;
-	}
 }
 
 FString UUEMcpBlueprintLibrary::RemoveGraphNodes(UBlueprint* Blueprint, const FString& GraphName, const TArray<FString>& NodeNames)
@@ -76,10 +50,11 @@ FString UUEMcpBlueprintLibrary::RemoveGraphNodes(UBlueprint* Blueprint, const FS
 		Errors.Add(TEXT("No Blueprint was given."));
 		return Finish(false);
 	}
-	UEdGraph* Graph = FindGraphByName(Blueprint, WantedGraph);
+	FString GraphError;
+	UEdGraph* Graph = FindGraphByName(Blueprint, WantedGraph, GraphError);
 	if (!Graph)
 	{
-		Errors.Add(FString::Printf(TEXT("%s has no graph named %s."), *Blueprint->GetName(), *WantedGraph));
+		Errors.Add(MoveTemp(GraphError));
 		return Finish(false);
 	}
 

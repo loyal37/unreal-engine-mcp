@@ -5,7 +5,8 @@ import time
 from pathlib import Path
 
 from . import logs
-from .editor import EditorCallError, EditorLink, EditorUnavailable
+from .editor import EditorCallError, EditorLink, EditorStartupError, EditorUnavailable
+from .editor_launch import DEFAULT_STARTUP_TIMEOUT
 from .mcp_stdio import ToolError
 
 
@@ -15,22 +16,26 @@ def _trim(text: str, limit: int = 6000) -> str:
 
 
 class App:
-    def __init__(self, project_dir: str | Path, timeout: float = 60.0, game_win64: str | None = None):
+    def __init__(self, project_dir: str | Path, timeout: float = 60.0, game_win64: str | None = None, *,
+                 editor_exe: str | Path | None = None, auto_start: bool = False,
+                 startup_timeout: float = DEFAULT_STARTUP_TIMEOUT):
         from .game import DEFAULT_WIN64
 
-        self.project_dir = Path(project_dir)
         self.game_win64 = game_win64 or DEFAULT_WIN64
-        self.link = EditorLink(self.project_dir, default_timeout=timeout)
+        self.link = EditorLink(project_dir, default_timeout=timeout, editor_exe=editor_exe,
+                               auto_start=auto_start, startup_timeout=startup_timeout)
+        self.project_dir = self.link.project_dir
         self._log_for_node: dict[str, Path] = {}
         self._editor_pid: dict[str, int] = {}
         self._log_offset: int | None = None
 
     # ---------------------------------------------------------------- editor calls
-    def call(self, func: str, args: dict | None = None, timeout: float | None = None):
+    def call(self, func: str, args: dict | None = None, timeout: float | None = None, *,
+             start_if_needed: bool | None = None):
         try:
-            reply = self.link.call(func, args, timeout)
+            reply = self.link.call(func, args, timeout, start_if_needed=start_if_needed)
         except EditorUnavailable as e:
-            raise ToolError(str(e))
+            raise ToolError(str(e)) from e
         except EditorCallError as e:
             d = e.details or {}
             parts = [str(e)]
@@ -74,7 +79,9 @@ class App:
         try:
             path = self.log_path()
             start = logs.file_size(path)
-        except ToolError:
+        except ToolError as e:
+            if isinstance(e.__cause__, EditorStartupError):
+                raise
             path, start = None, 0
         result = fn()
         lines: list[str] = []

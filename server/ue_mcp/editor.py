@@ -15,6 +15,7 @@ import time
 import uuid
 from pathlib import Path
 
+from .editor_launch import DEFAULT_STARTUP_TIMEOUT, find_project_file, launch_editor, running_editor_pid
 from .machine_lock import LockTimeout, MachineLock
 from .remote_exec import (MODE_EXEC_FILE, Broadcast, CommandChannel, ConnectFailed, RemoteExecutionError,
                           RemoteNode, Settings, new_node_id, normalize_dir)
@@ -34,6 +35,10 @@ _uem.handle(r'{request}', r'{response}')
 
 class EditorUnavailable(Exception):
     """No editor of the configured project answers."""
+
+
+class EditorStartupError(EditorUnavailable):
+    """The editor could not be started or did not become reachable."""
 
 
 class EditorCallError(Exception):
@@ -56,9 +61,16 @@ def helper_hash() -> str:
 class EditorLink:
     def __init__(self, project_dir: str | Path, settings: Settings | None = None,
                  work_dir: str | Path | None = None, default_timeout: float = 60.0,
-                 discover_timeout: float = 2.0, lock_timeout: float = 120.0):
-        self.project_dir = Path(project_dir)
+                 discover_timeout: float = 2.0, lock_timeout: float = 120.0, *,
+                 editor_exe: str | Path | None = None, auto_start: bool = False,
+                 startup_timeout: float = DEFAULT_STARTUP_TIMEOUT):
+        project = Path(project_dir).resolve()
+        self.project_file = project if project.suffix.casefold() == ".uproject" else None
+        self.project_dir = project.parent if self.project_file else project
         self.settings = settings or Settings.from_project(self.project_dir)
+        self.editor_exe = Path(editor_exe).resolve() if editor_exe else None
+        self.auto_start = auto_start
+        self.startup_timeout = startup_timeout
         self.node_id = new_node_id()
         base = Path(work_dir) if work_dir else Path(tempfile.gettempdir()) / "ue-mcp"
         self.work_dir = base / f"calls-{os.getpid()}"
@@ -76,12 +88,20 @@ class EditorLink:
         with Broadcast(self.settings, self.node_id) as bc:
             return bc.discover(timeout or self.discover_timeout)
 
-    def _find_target(self, bc: Broadcast) -> RemoteNode:
-        nodes = bc.discover(self.discover_timeout, want=lambda n: n.matches_project(self.project_dir))
-        for node in nodes:
-            if node.matches_project(self.project_dir):
-                self.last_node = node
-                return node
+    def _matches_target(self, node: RemoteNode) -> bool:
+        if not node.matches_project(self.project_dir):
+            return False
+        name = node.info.get("project_name") or ""
+        return self.project_file is None or name.casefold() == self.project_file.stem.casefold()
+
+    def _find_target(self, bc: Broadcast, start_if_needed: bool) -> RemoteNode:
+        nodes = bc.discover(self.discover_timeout, want=self._matches_target)
+        node = next((node for node in nodes if self._matches_target(node)), None)
+        if node is None and start_if_needed:
+            node = self._start_target(bc)
+        if node is not None:
+            self.last_node = node
+            return node
         others = ", ".join(f"{n.info.get('project_name') or '(no project)'} at {n.project_root}" for n in nodes) or "none"
         hint = ""
         if self.settings.enabled is False:
@@ -90,11 +110,83 @@ class EditorLink:
             f"no running editor has the project {normalize_dir(self.project_dir)} open "
             f"(editors that answered: {others}).{hint}")
 
+    def _start_target(self, bc: Broadcast) -> RemoteNode:
+        if self.settings.enabled is not True:
+            raise EditorStartupError("Enable Python remote execution for the configured project before starting it through MCP.")
+        project_key = hashlib.sha256(normalize_dir(self.project_dir).encode()).hexdigest()[:32]
+        lock = MachineLock("ue-mcp-start-" + project_key)
+        deadline = time.monotonic() + self.startup_timeout
+        try:
+            with lock.hold(self.startup_timeout):
+                # Another MCP server may have opened the project while we were waiting for the lock.
+                nodes = bc.discover(min(self.discover_timeout, deadline - time.monotonic()), want=self._matches_target)
+                for node in nodes:
+                    if self._matches_target(node):
+                        return node
+                project_file = self.project_file or find_project_file(self.project_dir)
+                pid = running_editor_pid(project_file)
+                if time.monotonic() >= deadline:
+                    raise EditorStartupError("Timed out checking for an Unreal Editor process before startup.")
+                process = None
+                if pid is None:
+                    process = launch_editor(self.editor_exe, project_file)
+                    pid = process.pid
+        except LockTimeout as e:
+            raise EditorStartupError("Another MCP session is starting the configured Unreal project.") from e
+        except (OSError, ValueError) as e:
+            raise EditorStartupError(f"Unable to start Unreal Editor: {e}") from e
+
+        log = self.project_dir / "Saved" / "Logs" / f"{project_file.stem}.log"
+        while (remaining := deadline - time.monotonic()) > 0:
+            if process is not None and (exit_code := process.poll()) is not None:
+                raise EditorStartupError(f"Unreal Editor (PID {pid}) exited during startup ({exit_code}). See {log}.")
+            for node in bc.discover(min(1.0, remaining), want=self._matches_target):
+                if self._matches_target(node):
+                    return node
+        raise EditorStartupError(
+            f"Unreal Editor (PID {pid}) did not answer for {project_file.name} within {self.startup_timeout:g}s. "
+            f"Check the editor window or {log} before retrying.")
+
     # ------------------------------------------------------------------ calls
-    def call(self, func: str, args: dict | None = None, timeout: float | None = None) -> dict:
+    def call(self, func: str, args: dict | None = None, timeout: float | None = None, *,
+             start_if_needed: bool | None = None) -> dict:
         """Runs `func` in the editor-side helper. Returns the reply dict
         (`result`, plus `stdout`/`log` when the helper captured any)."""
         timeout = float(timeout or self.default_timeout)
+        if start_if_needed is None:
+            start_if_needed = self.auto_start
+        with Broadcast(self.settings, self.node_id) as bc:
+            # If a recently reached editor went away, the short connect fails and we look again.
+            cached = self.last_node is not None and time.monotonic() - self._last_ok < self.node_cache_seconds
+            node = self.last_node if cached else self._find_target(bc, start_if_needed)
+            try:
+                try:
+                    return self._call_node(bc, node, func, args, timeout, 3.0 if cached else 10.0)
+                except ConnectFailed:
+                    if not cached:
+                        raise
+                    self.last_node = None
+                    try:
+                        node = self._find_target(bc, start_if_needed)
+                    except EditorStartupError:
+                        raise
+                    except EditorUnavailable as e:
+                        raise EditorCallError(
+                            "the editor that answered a moment ago does not answer now: it is busy, showing "
+                            f"a modal dialog, or was closed ({e})") from e
+                    return self._call_node(bc, node, func, args, timeout, 10.0)
+            except LockTimeout as e:
+                raise EditorCallError(
+                    f"another session kept the editor busy for over {self.lock_timeout:.0f} s; try again") from e
+            except TimeoutError as e:
+                raise EditorCallError(
+                    f"{e}. The editor is busy (or a modal dialog is open). The request is dropped "
+                    "if it had not started yet; if it had, it is still running.") from e
+            except RemoteExecutionError as e:
+                raise EditorCallError(str(e)) from e
+
+    def _call_node(self, bc: Broadcast, node: RemoteNode, func: str, args: dict | None,
+                   timeout: float, connect_timeout: float) -> dict:
         self._seq += 1
         stem = f"{self.node_id[:8]}-{self._seq}-{uuid.uuid4().hex[:8]}"
         req_path = self.work_dir / f"{stem}.req.json"
@@ -104,43 +196,16 @@ class EditorLink:
             "func": func,
             "args": args or {},
             # Wall clock: the helper refuses to start a request that waited too long in the
-            # editor's queue, so a call we gave up on never runs later by surprise.
+            # editor's queue. Startup and discovery happen before this deadline is set.
             "deadline": time.time() + timeout,
             "work_dir": str(self.work_dir),
         }
-        req_path.write_text(json.dumps(request, ensure_ascii=False), encoding="utf-8")
-        command = BOOTSTRAP.format(helper_dir=str(EDITOR_SIDE_DIR), package=HELPER_PACKAGE,
-                                   helper_hash=helper_hash(), request=str(req_path), response=str(resp_path))
-        raw: dict = {}
         try:
-            with Broadcast(self.settings, self.node_id) as bc:
-                # Skip discovery while the last editor answered recently; if it went away (a
-                # restart gives it a new node id) the short connect fails and we look again.
-                cached = self.last_node is not None and time.monotonic() - self._last_ok < self.node_cache_seconds
-                node = self.last_node if cached else self._find_target(bc)
-                try:
-                    try:
-                        raw = self._run(bc, node, command, timeout, 3.0 if cached else 10.0)
-                    except ConnectFailed:
-                        if not cached:
-                            raise
-                        try:
-                            node = self._find_target(bc)
-                        except EditorUnavailable as e:
-                            raise EditorCallError(
-                                "the editor that answered a moment ago does not answer now: it is busy, showing "
-                                f"a modal dialog, or was closed ({e})")
-                        raw = self._run(bc, node, command, timeout, 10.0)
-                    self._last_ok = time.monotonic()
-                except LockTimeout:
-                    raise EditorCallError(
-                        f"another session kept the editor busy for over {self.lock_timeout:.0f} s; try again")
-                except TimeoutError as e:
-                    raise EditorCallError(
-                        f"{e}. The editor is busy (or a modal dialog is open). The request is dropped "
-                        "if it had not started yet; if it had, it is still running.")
-                except RemoteExecutionError as e:
-                    raise EditorCallError(str(e))
+            req_path.write_text(json.dumps(request, ensure_ascii=False), encoding="utf-8")
+            command = BOOTSTRAP.format(helper_dir=str(EDITOR_SIDE_DIR), package=HELPER_PACKAGE,
+                                       helper_hash=helper_hash(), request=str(req_path), response=str(resp_path))
+            raw = self._run(bc, node, command, timeout, connect_timeout)
+            self._last_ok = time.monotonic()
             reply = _read_json(resp_path)
         finally:
             for p in (req_path, resp_path):

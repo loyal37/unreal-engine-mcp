@@ -17,6 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 
 from ue_mcp.app import App  # noqa: E402
+from ue_mcp.editor_launch import add_launch_arguments  # noqa: E402
 from ue_mcp.mcp_stdio import to_content  # noqa: E402
 from ue_mcp.tools import build  # noqa: E402
 
@@ -26,12 +27,13 @@ def main() -> int:
         stream.reconfigure(encoding="utf-8")
     p = argparse.ArgumentParser()
     p.add_argument("--project", required=True)
+    add_launch_arguments(p)
     p.add_argument("--out", default=".")
     p.add_argument("--list", action="store_true", help="list tools")
     p.add_argument("tool", nargs="?")
     p.add_argument("args", nargs="?", default="{}")
     a = p.parse_args()
-    srv = build(App(a.project))
+    srv = build(App(a.project, editor_exe=a.editor_exe, auto_start=a.auto_start, startup_timeout=a.startup_timeout))
     if a.list or not a.tool:
         for t in srv.tools.values():
             print(f"{t.name}: {t.description.splitlines()[0]}")

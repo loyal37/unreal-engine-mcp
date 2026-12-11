@@ -52,7 +52,8 @@ connected editor when available (`parameter_names` adds more). Read-only (HT Rel
                           if row["class"] == "MaterialInstanceConstant"})
         editor_ok = True
         try:
-            for names in app.call("material_parameter_names", {"paths": parents}, timeout=120).values():
+            for names in app.call("material_parameter_names", {"paths": parents}, timeout=120,
+                                  start_if_needed=False).values():
                 candidates |= set(names)
         except ToolError as e:
             editor_ok = False
@@ -67,7 +68,7 @@ connected editor when available (`parameter_names` adds more). Read-only (HT Rel
                 if not ch.get("mesh"):
                     continue
                 try:
-                    mesh = app.call("mesh_slots", {"path": ch["mesh"]})
+                    mesh = app.call("mesh_slots", {"path": ch["mesh"]}, start_if_needed=False)
                     names = {s["index"]: s["slot_name"] for s in mesh["slots"]}
                     for row in ch["slots"]:
                         if row["index"] in names:

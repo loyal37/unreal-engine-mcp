@@ -69,6 +69,9 @@ class T3DTests(unittest.TestCase):
         self.assertEqual(t3d.reachable(g, "K2Node_CustomEvent_0"), ["K2Node_CustomEvent_0", "K2Node_CallFunction_1"])
         s = t3d.summarize(g, call)
         self.assertEqual(s["inputs"], {"ElementIndex": "32", "Material": "MI_a"})
+        pins = t3d.summarize(g, call, details=True)["pins"]
+        self.assertEqual(pins[0], {"id": "B0", "name": "execute", "direction": "in", "category": "exec",
+                                   "links": [{"node": "K2Node_CustomEvent_0", "pin": "A1"}]})
         self.assertTrue(t3d.matches(call, function="setmat", pin_value="32"))
         self.assertFalse(t3d.matches(call, pin_value="31"))
 

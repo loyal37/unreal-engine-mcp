@@ -1,5 +1,27 @@
 # Current State
 
+## Unreal Engine 5.4.4 and SilverPalace (2026-12-11)
+
+- UEMcpTools 0.2.0 builds against both `E:\UE_5.4` (5.4.4, BuildId `33043543`) and `D:\ue\UE_5.6` (5.6.1, BuildId `43139311`). The build and install scripts read engine metadata and check compatibility before deploying. The installed plugin descriptor uses each Launcher engine's compatible version (5.4.0 or 5.6.0). The package filenames and build records retain the exact patch versions.
+- All 32 offline tests passed. Each engine passed 46 live scratch checks, including on-demand startup, native graph actions, ordinary Blueprint exec pins, a two-spring AnimGraph with pose-space conversions, compile rollback, and undo. Both engines' launch preferences were restored after the scratch tests. Packaged DLLs and module manifests were verified in `out/UEMcpTools-UE5.4.4-Win64.zip` and `out/UEMcpTools-UE5.6.1-Win64.zip`.
+- Installed the 5.4.4 plugin in `E:\sp ueproject\SilverPalace` and configured Python remote execution on `239.0.0.1:6767`, TTL 0. Codex has a separate `silverpalace-editor` profile with on-demand launch. Its live `editor_status` confirmed the exact SilverPalace project, UE 5.4.4, and `UEMcpBlueprintLibrary`. The original project settings are under `Saved/Backups/UnrealMCP-20261211-143354-682524`.
+- Mapped `../../../SilverPalace/Content` in the installed game archives to project `Content` and Unreal `/Game`. The project has 12,306 matching directories, including parents, and `Saved/UnrealMCP/SilverPalacePackagePaths.json` records 94,515 package paths from 420 readable indexes. The 707 unreadable indexes are from downloaded packs. The path lookup uses the union of readable base and patch indexes and records source containers for each path. Indexing read directory metadata only.
+- The Unreal Project Browser discovers the GUID-registered 5.4 engine through its own `Engine/Saved/Config/WindowsEditor/EditorSettings.ini`. Added `E:/sp ueproject` as a `CreatedProjectPaths` entry in the file identified by the startup log so a browser refresh discovers `SilverPalace.uproject`.
+
+## Blueprint graph editing (2026-12-10)
+
+- Added `blueprint_graph_actions` and `blueprint_edit_graph` (41 tools). Unreal's action menu supplies node variants for the target graph. A batch supports creation, deletion, connecting and disconnecting specific pins, editable node properties, input defaults and position. Graph compilation uses `SkipSave`, and a failed operation or compile rolls back the batch. `blueprint_graph` with details shows exact pin names and IDs.
+- UEMcpTools 0.2.0 built in `D:\_mcpg` and loaded in HT on 2026-12-10. The versioned DLL is `UnrealEditor-UEMcpTools-124655977981864.dll` and its SHA-256 is `715FBB4967A8CCBAFE1A403D822EFDBDF7E0BD1B2BB47638F81F36E9A6C10A71`. The previous descriptor and module manifest are in `Saved\Backups\UEMcpTools-manifest-20261210-114121-821494`.
+- Tests passed (29 offline and 14 in a scratch editor). The scratch AnimGraph passed through an input, two space conversions and two spring nodes with editable damping and bone properties. A single undo restored its original link. Actor Blueprint tests covered a function call, exec wiring, a pin default and deletion. An invalid connection and a separate compiler error both rolled back.
+- Live HT read-only verification used the configured MCP process and found `AnimGraphNode_SpringBone` in lacrimosa's AnimGraph. The mesh uses `lacrimosa_animbp` for post-process animation and has `Bn_l_xiong_001` and `Bn_r_xiong_001` under `Bip001-Spine2`.
+
+## On-demand editor startup (2026-12-10)
+
+- Added `editor_start` (39 tools). On Windows, `--editor-exe` points to `UnrealEditor.exe`, and `--auto-start` lets editor tools start the configured `.uproject` and wait for its remote connection. `--startup-timeout` defaults to 180 seconds. The editor operation gets its own timeout after discovery.
+- A mutex per project coordinates concurrent MCP calls. The launcher checks Windows processes before opening a project and waits for a running editor that is still loading.
+- Enabled for HT in the existing Codex `unreal-editor` configuration with a 300-second client tool timeout. The current Codex session launched HT with `editor_start` and a second call reused its PID. All three script libraries were reported loaded.
+- In the scratch project, two concurrent stdio calls opened one editor and returned their results. An explicit `editor_start` call reused it. The scratch editor was stopped and the two shared Unreal settings files were restored byte for byte.
+
 ## UEMcpTools editor plugin and blueprint_remove_nodes (2026-11-06, evening)
 
 - Why: the user wants the 13 classic-toggle characters moved to toggle graphs with the MCP; deleting the old groups had no API (see DECISIONS). New: `editor_plugin/UEMcpTools` 0.1.0 (`UEMcpBlueprintLibrary.RemoveGraphNodes`), tool `blueprint_remove_nodes` (38 tools), `scripts/editor_plugin.py build|install|clean`, `editor_status` / `script_libraries` report the library.

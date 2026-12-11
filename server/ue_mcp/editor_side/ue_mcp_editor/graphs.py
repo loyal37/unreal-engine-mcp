@@ -1,4 +1,4 @@
-"""Exports an asset's node graphs as T3D text (what copy/paste uses) for the server to read.
+"""Exports node graphs as T3D and calls the UEMcpTools editor plugin for graph editing.
 
 T3D carries every node with its pins, default values and links, also for node classes that are
 not exposed to Python. The export also contains deleted nodes that the undo history keeps alive;
@@ -71,6 +71,32 @@ def export_graphs(path: str, out_dir: str, graphs: list | None = None) -> dict:
         files.append({"graph": name, "file": target, "bytes": os.path.getsize(target)})
     return {"asset": asset.get_path_name(), "class": asset.get_class().get_name(), "graphs": sorted(by_name),
             "files": files}
+
+
+def _graph_library_call(path: str, graph: str, method: str, *args) -> dict:
+    asset = load(path, unreal.Blueprint)
+    lib = getattr(unreal, MCP_LIBRARY, None)
+    fn = getattr(lib, method, None)
+    if fn is None:
+        raise UserError("This operation needs UEMcpTools 0.2.0 or newer loaded in Unreal Editor.")
+    result = json.loads(str(fn(asset, graph, *args)))
+    if not result.get("success"):
+        errors = result.get("errors") or ["Unreal rejected the graph operation."]
+        if result.get("rolled_back"):
+            errors.append("The failed batch was rolled back.")
+        raise UserError("\n".join(errors), result=result)
+    result["asset"] = asset.get_path_name()
+    return result
+
+
+@expose
+def graph_actions(path: str, graph: str, query: str = "", limit: int = 50) -> dict:
+    return _graph_library_call(path, graph, "list_graph_actions", query, limit)
+
+
+@expose
+def edit_graph(path: str, graph: str, operations: list, compile: bool = True) -> dict:
+    return _graph_library_call(path, graph, "edit_graph", json.dumps(operations, ensure_ascii=False), compile)
 
 
 @expose

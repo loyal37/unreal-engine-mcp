@@ -1,4 +1,4 @@
-"""blueprint_graph: read Blueprint / Anim Blueprint / plugin node graphs from their T3D export."""
+"""Inspect Blueprint graphs and edit them through their Unreal graph schema."""
 from __future__ import annotations
 
 import collections
@@ -22,8 +22,8 @@ history are ignored). Without `graph`, lists the asset's graphs.
 Filters (case-insensitive substrings): function, variable, event, kind, text; pin_value matches a
 pin's default value or default object exactly/partly. reachable_from: an event name; keeps only
 the nodes it executes, in execution order. group_by_pin: count the matched nodes by that input
-pin's value (e.g. function=SetMaterial, group_by_pin=ElementIndex). details adds positions and
-output links.""",
+pin's value (e.g. function=SetMaterial, group_by_pin=ElementIndex). details adds positions, pin
+names and IDs, and their links.""",
               {"path": STR, "graph": STR, "function": STR, "variable": STR, "event": STR, "kind": STR,
                "pin_value": STR, "text": STR, "reachable_from": STR, "group_by_pin": STR, "details": BOOL,
                "limit": INT}, ["path"])
@@ -70,6 +70,36 @@ output links.""",
         if len(hits) > limit:
             result["truncated"] = f"{len(hits) - limit} more nodes; narrow the filters or raise limit"
         return result
+
+    @srv.tool("blueprint_graph_actions", """
+Lists node actions offered by Unreal for a Blueprint or Anim Blueprint graph. Search by label,
+category, node class or reference (such as a function name). Use an action ID with
+blueprint_edit_graph to pick the exact variant. Requires UEMcpTools 0.2.0 or newer.""",
+              {"path": STR, "graph": STR, "query": STR, "limit": INT}, ["path", "graph"])
+    def blueprint_graph_actions(path: str, graph: str, query: str = "", limit: int = 50):
+        return app.call("graph_actions", {"path": path, "graph": graph, "query": query, "limit": limit}, timeout=120)
+
+    @srv.tool("blueprint_edit_graph", """
+Edits a Blueprint or Anim Blueprint graph as one undoable batch. Uses normal Unreal node actions
+and schema validation. Compiles by default and rolls back on failure. Does not save.
+Operations:
+ {"op":"add","action":"<action ID or unique node class>","alias":"a","pos":[x,y],"props":{"Node.Field":"Unreal text"}}
+ {"op":"remove","node":"<node name or alias>"}
+ {"op":"connect","from":{"node":"a","pin":"Out"},"to":{"node":"b","pin":"In"},"replace":false}
+ {"op":"disconnect","from":{"node":"a","pin":"Out"},"to":{"node":"b","pin":"In"}}
+ {"op":"set","node":"a","props":{"Node.Field":"Unreal text"}}
+ {"op":"set_pin_default","node":"a","pin":"In","value":"Unreal text"}
+ {"op":"move","node":"a","pos":[x,y]}
+Names or pin IDs come from blueprint_graph with details=true. An alias names a new node for later
+operations in this batch. Connect preserves existing wires unless replace=true. Requires
+UEMcpTools 0.2.0 or newer.""",
+              {"path": STR, "graph": STR, "operations": {"type": "array", "items": {"type": "object"}},
+               "compile": BOOL}, ["path", "graph", "operations"], read_only=False, destructive=True)
+    def blueprint_edit_graph(path: str, graph: str, operations: list, compile: bool = True):
+        if not graph or not isinstance(operations, list) or not operations or not all(isinstance(o, dict) for o in operations):
+            raise ToolError("Provide a graph and a non-empty array of graph operations.")
+        return app.call("edit_graph", {"path": path, "graph": graph, "operations": operations, "compile": compile},
+                        timeout=240)
 
     @srv.tool("blueprint_remove_nodes", """
 Removes nodes from a Blueprint / Anim Blueprint graph as ONE undo step (not saved). `comments`:
